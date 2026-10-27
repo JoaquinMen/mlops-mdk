@@ -1,0 +1,5 @@
+# Project Tracks Registry
+
+All feature, infrastructure, and refactoring tracks managed by Conductor are registered below.
+
+- [~] **Track: demo-end2end-ct-drift** (Link: [./tracks/demo_end2end_ct_drift_20261027/](./tracks/demo_end2end_ct_drift_20261027/))

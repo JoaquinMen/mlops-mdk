@@ -1,0 +1,9 @@
+{
+  "track_id": "demo_end2end_ct_drift_20261027",
+  "title": "demo-end2end-ct-drift",
+  "type": "feature",
+  "status": "in_progress",
+  "created_at": "2026-10-27T18:36:40Z",
+  "updated_at": "2026-10-27T18:36:40Z",
+  "description": "Implement the agnostic MLOps template framework on MDK-Lightweight with a single KFP v2 pipeline, config-only Shipment Delay model instance, Champion/Challenger governance, and Dual-Trigger Continuous Training (Cron + Drift)."
+}
