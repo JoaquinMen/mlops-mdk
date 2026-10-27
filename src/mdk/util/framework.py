@@ -34,6 +34,14 @@ PIPELINE_CONFIG_BASENAME = "pipeline_config.yml"
 ACTIVE_MODEL_ENV_VAR = "MDK_ACTIVE_MODEL_DIR"
 
 
+def get_repo_root() -> pathlib.Path:
+    """Returns the active repository root (preferring cwd when it contains models/ or infra/)."""
+    cwd = pathlib.Path.cwd()
+    if (cwd / "models").is_dir() or (cwd / "infra").is_dir() or (cwd / "templates").is_dir():
+        return cwd
+    return pathlib.Path(__file__).resolve().parents[3]
+
+
 @dataclass(frozen=True)
 class ModelPaths:
     """Centralizes path resolution for config-only `models/<model_name>/` instances."""

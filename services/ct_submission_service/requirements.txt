@@ -1,0 +1,6 @@
+fastapi==0.136.0
+uvicorn==0.44.0
+pydantic==2.13.3
+pyyaml==6.0.3
+google-cloud-aiplatform==1.148.0
+google-cloud-storage==3.10.1

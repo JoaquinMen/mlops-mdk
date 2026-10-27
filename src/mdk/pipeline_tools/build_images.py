@@ -53,6 +53,34 @@ def _validate_relative_repo_path(rel_path: str) -> pathlib.Path:
     return candidate
 
 
+def build_and_push_image(
+    image_uri: str,
+    dockerfile_path: pathlib.Path,
+    context_dir: pathlib.Path,
+    project_id: str,
+    use_cloud_build: bool = True,
+    git_sha: str | None = None,
+) -> str:
+    """Builds and pushes a standalone container image (e.g., Cloud Run `ct-submission-service`)."""
+    rel_dir = dockerfile_path.resolve().parent.relative_to(context_dir.resolve()).as_posix()
+    if use_cloud_build:
+        return _cloudBuildImage(
+            image_url=image_uri,
+            build_config_dir=rel_dir,
+            project_id=project_id,
+            git_sha=git_sha,
+        )
+    _dockerBuildImage(
+        image_url=image_uri,
+        build_config_dir=rel_dir,
+        https_proxy=_read_dotenv().get("MDK_HTTPS_PROXY"),
+        platform="linux/amd64",
+        should_push_image=True,
+        git_sha=git_sha,
+    )
+    return _getImageNamesWithDigest([image_uri])[0]
+
+
 def build_model_images(
     model_dir: pathlib.Path,
     ar_repo: str,

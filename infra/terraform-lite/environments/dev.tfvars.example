@@ -1,0 +1,7 @@
+project_id          = "fedex-mlops"
+region              = "us-central1"
+environment         = "dev"
+bigquery_dataset_id = "ml_dataset"
+docker_repo_id      = "ml-pipelines-repo"
+kfp_repo_id         = "kfp-pipelines-repo"
+ct_cooldown_minutes = 30
