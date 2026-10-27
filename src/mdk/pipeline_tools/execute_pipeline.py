@@ -1,5 +1,4 @@
 #!/usr/bin/env python
-
 # Copyright 2026 Google LLC.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -14,441 +13,323 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Run a pipeline, by either A) Submitting the pipeline to be executed on Vertex
-AI Pipelines, or B) Running the pipeline locally.
-"""
+"""Upload compiled KFP v2 pipeline spec, sync Cron schedule, and submit Vertex AI PipelineJob."""
 
-import mdk.config
-import google.cloud.aiplatform
-import google.api_core.exceptions
-import kfp
-import kfp.local
+from __future__ import annotations
+
 import argparse
 import logging
 import os
 import pathlib
 import shutil
 import sys
+
+import google.api_core.exceptions
+import google.cloud.aiplatform
+import kfp
+import kfp.local
 from docker.types import Mount
-import subprocess
+from kfp.registry import RegistryClient
+
+import mdk.config
+import mdk.util.framework
+import mdk.util.storage
 
 logger = logging.getLogger(__name__)
 
-PIPELINE_CONFIG_BASENAME = "pipeline_config.yml"
-GENERAL_CONFIG_BASENAME = "config.yml"
 
+def execute_model_pipeline(
+    model_dir: pathlib.Path,
+    pipeline_name: str,
+    environment: str,
+    is_local: bool = False,
+    is_lite: bool = True,
+    wait: bool = False,
+) -> str:
+    """Executes a compiled model pipeline locally or submits it to Vertex AI Pipelines."""
+    paths = mdk.util.framework.ModelPaths(model_dir=model_dir)
+    compiled_spec = paths.get_compiled_pipeline_path(pipeline_name)
+    if not compiled_spec.is_file():
+        raise FileNotFoundError(
+            f"Compiled pipeline spec not found at '{compiled_spec}'. Run compilation first."
+        )
 
-def main():
-    """This function is executed when the module is called from the command
-    line.
-    """
-    logging.basicConfig(format="", level=logging.INFO)
+    if is_local:
+        runPipelineLocally(compiled_spec, environment, model_dir.as_posix(), is_lite)
+        return "local-run"
 
-    # Read our command line arguments.
-    args = _parseCommandLine(sys.argv)
-
-    executePipeline(args.pipeline_dir, args.environment, args.local)
+    display_name = f"{pipeline_name.replace('_', '-')}-{os.urandom(3).hex()}"
+    labels = _get_labels(paths, pipeline_name, environment)
+    return submit_model_pipeline(
+        paths=paths,
+        pipeline_name=pipeline_name,
+        compiled_spec=compiled_spec,
+        environment=environment,
+        display_name=display_name,
+        labels=labels,
+        wait=wait,
+    )
 
 
 def executePipeline(
     pipeline_dir: pathlib.Path,
     environment: str,
     is_local: bool = False,
-    is_lite: bool = False,
-):
-    """Run a pipeline, either remotely or locally.
-
-    Args:
-        pipeline_dir (pathlib.Path): The path to the directory containing
-            pipeline.py for the pipeline of interest.
-        environment (str): The environment in which the pipeline will be run
-            (typically dev, stage or prod)
-        is_local (bool): Whether the pipeline will be run locally (True) or
-            on Vertex AI Pipelines (False)  (Default: False)
-    """
-    # Run the pipeline.
-    logger.info(f"{'Running' if is_local else 'Submitting'} pipeline: {pipeline_dir}")
-    compiledPipelineFilename = _getCompiledPipelineFilename(pipeline_dir)
-
-    if is_local:
-        runPipelineLocally(compiledPipelineFilename, environment, is_lite)
-    else:
-        # Create a display name, and Build our labels.
-        display_name = f"{pipeline_dir.stem}-{os.urandom(4).hex().upper()}"
-        labels = _get_labels(pipeline_dir, environment)
-
-        # Submit our pipeline.
-        submitPipeline(
-            pipeline_dir,
-            compiledPipelineFilename,
-            environment,
-            display_name,
-            labels,
-        )
-
-
-def runPipelineLocally(
-    compiledPipelineFilename: pathlib.Path | str,
-    environment: str,
-    is_lite: bool = False,
-):
-    """Run a Kubeflow pipeline locally.
-
-    Args:
-        compiledPipelineFilename (str): The compiled spec file for the Kubeflow
-            pipeline that is to be run locally.
-        environment (str): Suffix to use on the end of the GCP config.yaml
-            filename, such that the GCP config file is named
-            config/FLAG/gcp_config.yaml, where FLAG is usually one of: (dev,
-            stage, prod)
-    """
-    # Copy our application default credentials to a location that the container
-    #   will be able to see.  (The local_outputs/ directory will get mounted
-    #   inside the container.  These credentials do *not* get copied inside the
-    #   image.)
-
-    cred_dir_host = pathlib.Path("local_outputs")
-    cred_dir_host.mkdir(exist_ok=True)
-    cred_file_name = "application_default_credentials.json"
-    cred_file_host_path = cred_dir_host / cred_file_name
-
-    # Ensure the source file exists before attempting to copy
-    source_cred_path = pathlib.Path(
-        os.path.expanduser("~/.config/gcloud/application_default_credentials.json")
+    is_lite: bool = True,
+) -> str:
+    """Backward-compatible wrapper around `execute_model_pipeline`."""
+    model_dir, pipeline_name = mdk.util.framework.resolve_model_and_pipeline(
+        pipeline_dir.name if isinstance(pipeline_dir, pathlib.Path) else str(pipeline_dir)
     )
-    if not source_cred_path.exists():
-        logger.error(f"Source credentials file not found: {source_cred_path}")
-        logger.error(
-            "Please ensure you have run 'gcloud auth application-default login' "
-            "or that the file exists at this location."
-        )
-        raise FileNotFoundError(
-            f"Source credentials file not found: {source_cred_path}"
-        )
-
-    shutil.copy(
-        source_cred_path,
-        cred_file_host_path,
+    return execute_model_pipeline(
+        model_dir=model_dir,
+        pipeline_name=pipeline_name,
+        environment=environment,
+        is_local=is_local,
+        is_lite=is_lite,
     )
 
-    # Define the path where the credentials will be accessible INSIDE the container.
-    #   This should be a consistent, known path, e.g., in /etc/gcp_secrets/
-    cred_file_container_path = pathlib.Path("/etc/gcp_secrets") / cred_file_name
 
-    # Generate ID token for interacting with the Expanded Model Registry
-    try:
-        result = subprocess.run(
-            ["gcloud", "auth", "print-identity-token"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        id_token = result.stdout.strip()
-        logger.info("Successfully generated ID token.")
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
-        logger.error(f"Failed to generate ID token using 'gcloud'. Error: {e}")
-        logger.error(
-            "Please ensure 'gcloud' is installed, authenticated, and in your PATH."
-        )
-        if isinstance(e, subprocess.CalledProcessError):
-            logger.error(f"gcloud stderr: {e.stderr}")
-        raise
+def upload_immutable_pipeline_spec(
+    paths: mdk.util.framework.ModelPaths,
+    pipeline_name: str,
+    compiled_spec: pathlib.Path,
+    gcp_config: mdk.config.GCPConfig,
+) -> str:
+    """Uploads compiled KFP YAML spec to GCS (and optionally Artifact Registry KFP repo)."""
+    bucket = gcp_config.data_bucket.removeprefix("gs://").rstrip("/")
+    gcs_spec_uri = f"gs://{bucket}/pipelines/{paths.model_dir.name}/{pipeline_name}.yml"
+    mdk.util.storage.upload(str(compiled_spec), gcs_spec_uri)
+    logger.info("Uploaded immutable KFP pipeline spec to %s", gcs_spec_uri)
 
-    # Create a docker.types.Mount object for the credentials file.
-    credentials_mount = Mount(
-        target=str(cred_file_container_path),  # Path INSIDE the container
-        source=str(cred_file_host_path.absolute()),  # ABSOLUTE path on the HOST
-        type="bind",  # This is a bind mount
-        read_only=True,  # Recommended for security
+    if gcp_config.kfp_artifact_registry_repo:
+        try:
+            client = RegistryClient(host=gcp_config.kfp_artifact_registry_repo)
+            template_name, version_sha = client.upload_pipeline(
+                file_name=str(compiled_spec),
+                tags=["latest", gcp_config.deployment_environment],
+                extra_headers={"description": f"MDK pipeline {pipeline_name}"},
+            )
+            logger.info(
+                "Published KFP template to Artifact Registry: %s (%s)",
+                template_name,
+                version_sha,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Artifact Registry KFP template upload skipped/failed (falling back to GCS URI): %s",
+                exc,
+            )
+
+    return gcs_spec_uri
+
+
+def _sync_pipeline_schedule(
+    job: google.cloud.aiplatform.PipelineJob,
+    schedule_display_name: str,
+    cron_schedule: str,
+    service_account: str,
+) -> None:
+    """Creates or updates the scheduled Continuous Training `PipelineJobSchedule` idempotently."""
+    existing = google.cloud.aiplatform.PipelineJobSchedule.list(
+        filter=f'display_name="{schedule_display_name}"'
+    )
+    if existing:
+        sched = existing[0]
+        logger.info(
+            "Updating existing PipelineJobSchedule '%s' (%s) with cron '%s'.",
+            schedule_display_name,
+            sched.resource_name,
+            cron_schedule,
+        )
+        sched.update(cron=cron_schedule)
+        return
+
+    logger.info(
+        "Creating PipelineJobSchedule '%s' with cron '%s'.",
+        schedule_display_name,
+        cron_schedule,
+    )
+    job.create_schedule(
+        display_name=schedule_display_name,
+        cron=cron_schedule,
+        service_account=service_account,
+        max_concurrent_run_count=1,
     )
 
-    local_env = {
-        "GOOGLE_APPLICATION_CREDENTIALS": str(cred_file_container_path),
-        "ID_TOKEN": id_token,
-    }
-    if is_lite:
-        local_env["MDK_LITE_MODE"] = "True"
 
-    # Configure the DockerRunner with volume mounts and environment variables.
-    # Configure the DockerRunner with volume mounts and environment variables.
-    # See here for more details:
-    # https://github.com/kubeflow/pipelines/blob/master/sdk/python/kfp/local/config.py
-    # (Uses the docker pkg under the hood: https://docker-py.readthedocs.io/en/stable/containers.html)
-    docker_runner_config = kfp.local.DockerRunner(
-        mounts=[credentials_mount],
-        environment=local_env,
-    )
-
-    # Create our runner and load our pipeline.
-    kfp.local.init(runner=docker_runner_config)
-    pipeline = kfp.components.load_component_from_file(str(compiledPipelineFilename))
-
-    # Prepare parameter values for local run
-    parameter_values = {
-        "environment": environment,
-    }
-
-    # Run our pipeline.
-    logger.info("Running local pipeline...")
-    pipeline_task = pipeline(**parameter_values)
-    outputs = pipeline_task.outputs
-    logger.info(f"{outputs = }")
-    logger.info("Task complete.")
-
-
-def submitPipeline(
-    pipeline_dir: pathlib.Path,
-    compiledPipelineFilename: pathlib.Path,
+def submit_model_pipeline(
+    paths: mdk.util.framework.ModelPaths,
+    pipeline_name: str,
+    compiled_spec: pathlib.Path,
     environment: str,
     display_name: str,
     labels: dict[str, str],
-):
-    """Submit our Kubeflow pipeline to be executed on Vertex AI Pipelines.
-
-    Args:
-        compiledPipelineFilename (pathlib.Path): The compiled spec file for the
-            Kubeflow pipeline that is to be submitted to Vertex AI Pipelines.
-        environment (str): Suffix to use on the end of the GCP config.yaml
-            filename, such that the GCP config file is named
-            config/FLAG/gcp_config.yaml, where FLAG is usually one of: (dev,
-            stage, prod)
-        display_name (str): The name of the pipeline to be displayed in Vertex
-            AI Pipelines, corresponding to the display_name argument in the
-            PipelineJob constructor.
-        labels (dict[str, str]): Labels to attach to the pipeline when it is
-            submitted.
-    """
-    logger.info("Initializing...")
-
-    state_dir = pipeline_dir.parent.parent / "state"
-    gcp_config_filename = state_dir / f"{environment}.yml"
-    gcp_config = mdk.config.GCPConfig.from_yaml_file(str(gcp_config_filename))
-
-    config_dir = pipeline_dir.parent.parent / "config"
-    general_config_filename = config_dir / GENERAL_CONFIG_BASENAME
+    wait: bool = False,
+) -> str:
+    """Submits `PipelineJob` to Vertex AI Pipelines and registers Cron CT schedule if configured."""
+    gcp_config = mdk.config.GCPConfig.from_yaml_file(paths.get_gcp_config(environment))
     general_config = mdk.config.readAndMergeYAMLConfig(
-        config_filename=general_config_filename,
+        config_filename=pathlib.Path(paths.get_general_config()),
         environment=environment,
     )
-    training_config = general_config["training"]
-    inference_config = general_config["inference"]
 
-    gcs_pipeline_staging_dir = gcp_config.pipeline_staging_dir
-    if not gcs_pipeline_staging_dir.startswith("gs://"):
-        gcs_pipeline_staging_dir = "gs://" + gcs_pipeline_staging_dir
+    staging_dir = gcp_config.pipeline_staging_dir
+    if not staging_dir.startswith("gs://"):
+        staging_dir = f"gs://{staging_dir}"
 
     google.cloud.aiplatform.init(
         project=gcp_config.project_id,
         location=gcp_config.region,
-        staging_bucket=gcs_pipeline_staging_dir,
+        staging_bucket=staging_dir,
         service_account=gcp_config.pipeline_service_account,
     )
 
-    experiment_name = gcp_config.experiment_name
-    # If we lack the permissions to create an experiment, we will proceed
-    #   anyway, without an experiment.  For example, our 3/4 ID might have
-    #   permissions to create an experiment in train, but not in stage.
-    logger.info(f"Creating experiment: {experiment_name}")
+    gcs_spec_uri = upload_immutable_pipeline_spec(
+        paths=paths,
+        pipeline_name=pipeline_name,
+        compiled_spec=compiled_spec,
+        gcp_config=gcp_config,
+    )
+
+    experiment = None
     try:
         experiment = google.cloud.aiplatform.Experiment.get_or_create(
-            experiment_name=experiment_name
+            experiment_name=gcp_config.experiment_name
         )
-    except google.api_core.exceptions.PermissionDenied:
-        logger.warning("WARNING: Error creating experiment:\n{e}")
-        experiment = None
+    except google.api_core.exceptions.PermissionDenied as exc:
+        logger.warning("Proceeding without Vertex AI Experiment attachment: %s", exc)
 
     parameter_values = {
         "environment": environment,
     }
 
-    logger.info(f"Submitting pipeline job: {display_name}")
     job = google.cloud.aiplatform.PipelineJob(
         display_name=display_name,
-        template_path=str(compiledPipelineFilename),
-        pipeline_root=gcs_pipeline_staging_dir,
+        template_path=gcs_spec_uri,
+        pipeline_root=staging_dir,
         parameter_values=parameter_values,
         enable_caching=False,
         labels=labels,
     )
 
-    # Create schedule if specified
-    # First, get the type of pipeline that is being run
-    cron_schedule = None
-    if "training" in display_name:
-        cron_schedule = training_config.get("cron_schedule")
-    elif "inference" in display_name:
-        cron_schedule = inference_config.get("cron_schedule")
-
+    cron_schedule = general_config.get("training", {}).get("cron_schedule")
     if cron_schedule:
-        job.create_schedule(
-            display_name=f"{display_name}-schedule",
-            cron=cron_schedule,
+        schedule_display_name = f"{paths.model_dir.name}-{pipeline_name}-{environment}-cron".replace(
+            "_", "-"
+        )
+        _sync_pipeline_schedule(
+            job=job,
+            schedule_display_name=schedule_display_name,
+            cron_schedule=cron_schedule,
+            service_account=gcp_config.pipeline_service_account,
         )
 
-    job.submit(experiment=experiment)
-
-    logger.info("Submitted.")
-
-
-def _getCompiledPipelineFilename(pipeline_dir: pathlib.Path) -> pathlib.Path:
-    """Infer the name of the corresponding compiled spec file.
-
-    Args:
-        pipeline_dir (pathlib.Path): The path to the directory containing
-            pipeline.py, config files, etc. for the pipeline of interest.
-    """
-    pipeline_name = pipeline_dir.stem
-    pipeline_config_filename = (
-        pipeline_dir.parent.parent / "config" / PIPELINE_CONFIG_BASENAME
+    logger.info("Submitting Vertex AI PipelineJob: %s", display_name)
+    job.submit(
+        service_account=gcp_config.pipeline_service_account,
+        experiment=experiment,
     )
-    pipeline_config = mdk.config.readYAMLConfig(pipeline_config_filename)
-    module_path = pipeline_config["pipelines"][pipeline_name]["module_path"]
-    return module_path.removesuffix(".py") + ".yml"
+    if wait:
+        logger.info("Waiting for PipelineJob '%s' to complete...", job.resource_name)
+        job.wait()
+
+    logger.info("Submitted PipelineJob: %s", job.resource_name)
+    return job.resource_name
+
+
+def runPipelineLocally(
+    compiledPipelineFilename: pathlib.Path | str,
+    environment: str,
+    model_dir: str = "",
+    is_lite: bool = True,
+) -> None:
+    """Runs a compiled Kubeflow pipeline locally via `kfp.local.DockerRunner`."""
+    cred_dir_host = pathlib.Path("local_outputs")
+    cred_dir_host.mkdir(exist_ok=True)
+    cred_file_name = "application_default_credentials.json"
+    cred_file_host_path = cred_dir_host / cred_file_name
+
+    source_cred_path = pathlib.Path(
+        os.path.expanduser("~/.config/gcloud/application_default_credentials.json")
+    )
+    if not source_cred_path.exists():
+        raise FileNotFoundError(
+            f"ADC file not found at {source_cred_path}. Run 'gcloud auth application-default login'."
+        )
+    shutil.copy(source_cred_path, cred_file_host_path)
+    cred_file_container_path = pathlib.Path("/etc/gcp_secrets") / cred_file_name
+
+    credentials_mount = Mount(
+        target=str(cred_file_container_path),
+        source=str(cred_file_host_path.absolute()),
+        type="bind",
+        read_only=True,
+    )
+
+    local_env = {
+        "GOOGLE_APPLICATION_CREDENTIALS": str(cred_file_container_path),
+    }
+    if is_lite:
+        local_env["MDK_LITE_MODE"] = "True"
+    if model_dir:
+        local_env[mdk.util.framework.ACTIVE_MODEL_ENV_VAR] = model_dir
+
+    docker_runner_config = kfp.local.DockerRunner(
+        mounts=[credentials_mount],
+        environment=local_env,
+    )
+    kfp.local.init(runner=docker_runner_config)
+    pipeline = kfp.components.load_component_from_file(str(compiledPipelineFilename))
+    pipeline(environment=environment)
 
 
 def _get_labels(
-    pipeline_dir: pathlib.Path,
+    paths: mdk.util.framework.ModelPaths,
+    pipeline_name: str,
     environment: str,
 ) -> dict[str, str]:
-    """Build the dict of labels that we want to attach to this pipeline run.
-
-    Args:
-        pipeline_dir (pathlib.Path): The path to the directory containing
-            pipeline.py for the pipeline of interest.
-        environment (str): The environment in which the pipeline will be run
-            (typically dev, stage or prod)
-    """
-    # Read our various config fles etc.
-    config_dir = pipeline_dir.parent.parent / "config"
-    general_config_filename = config_dir / GENERAL_CONFIG_BASENAME
     general_config = mdk.config.readAndMergeYAMLConfig(
-        config_filename=general_config_filename,
+        config_filename=pathlib.Path(paths.get_general_config()),
         environment=environment,
     )
-    state_dir = pipeline_dir.parent.parent / "state"
-    gcp_config_filename = state_dir / f"{environment}.yml"
-    gcp_config = mdk.config.GCPConfig.from_yaml_file(str(gcp_config_filename))
-    pipeline_name = pipeline_dir.stem
+    gcp_config = mdk.config.GCPConfig.from_yaml_file(paths.get_gcp_config(environment))
 
-    # Get our finops labels from the cloud resources YAML file.
-    finops_labels = _get_labels_from_cr_config(gcp_config.data_bucket)
-
-    # Remove creation source, if it's there.
-    finops_labels.pop("creation_source", None)
-
-    # Get extra labels from the general config file.
-    extra_labels = _get_extra_labels(general_config, pipeline_name)
-
-    # Finally, create one last label indicating that this came from mdk run.
-    source_label = {"pipeline_trigger_source": "mdk_run"}
-
-    # Merge everything together.
-    labels = finops_labels | extra_labels | source_label
-
-    return labels
-
-
-def _get_labels_from_cr_config(bucket_name: str) -> dict[str, str]:
-    """Retrieve the list of fin ops labels to use for pipelines in this
-    project.  The labels will be retrieved from a YAML file stored on GCS, via
-    the top-level "tags" key in the YAML file.  The YAML file is originally
-    generated during project creation by the project factory.
-
-    Args:
-        bucket_name (str): The bucket in which to search for the YAML file that
-            contains the labels of interest.
-
-    Returns:
-        dict[str, str]: A dict containing a mapping of label name to label
-            value.
-    """
-    logger.info("Retrieving finops labels...")
-    labels = {}
+    finops_labels: dict[str, str] = {}
     try:
-        # Read our cloud resources config file from the project factory, on GCS.
-        cloud_resources_config = mdk.config.readCloudResourcesConfig(bucket_name)
+        cr_cfg = mdk.config.readCloudResourcesConfig(gcp_config.data_bucket)
+        finops_labels = dict(cr_cfg.get("tags", {}))
+        finops_labels.pop("creation_source", None)
+    except Exception as exc:
+        logger.debug("Skipping cloud-resources.yaml label lookup: %s", exc)
 
-        # Read our fin ops labels.
-        labels = cloud_resources_config["tags"]
-
-    # Keep going if this fails for whatever reason.  (Failing the pipeline is
-    #   not the outcome we want if e.g. this file format changes.)
-    except Exception as e:
-        logger.error(f"ERROR reading fin ops labels from cloud resources config: {e}")
-    return labels
-
-
-def _get_extra_labels(
-    general_config: dict,
-    pipeline_name: str,
-) -> dict[str, str]:
-    """Get additional labels to put on the pipeline, from the general config
-    file.
-
-    Args:
-        general_config (dict): Configuration dict which includes the
-            "additional_pipeline_labels" node.
-        pipeline_name (str): Name of pipeline as reflected in the general_config
-            as a child under the "additional_pipeline_labels" node.
-    """
-    labels_node = general_config.get("additional_pipeline_labels", {})
-
-    if pipeline_name not in labels_node:
-        raise RuntimeError(
-            f"Error reading general config: Pipeline not given as key under"
-            f' "additional_pipeline_labels": {pipeline_name}'
-        )
-
-    labels = labels_node[pipeline_name]
-
-    return labels
-
-
-def _parseCommandLine(argv) -> argparse.Namespace:
-    """Get command line arguments and options."""
-
-    parser = argparse.ArgumentParser(
-        prog=pathlib.Path(__file__).name, description=__doc__
+    extra_labels = dict(
+        general_config.get("additional_pipeline_labels", {}).get(pipeline_name, {})
     )
+    return finops_labels | extra_labels | {"pipeline_trigger_source": "mdk_run"}
 
-    parser.add_argument(
-        "pipeline_dir",
-        type=pathlib.Path,
-        metavar="PIPELINE_DIR",
-        help=(
-            "The path to the directory containing pipeline.py, config files,"
-            " etc. for the pipeline of interest"
-        ),
+
+def main() -> None:
+    logging.basicConfig(format="", level=logging.INFO)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model_or_pipeline")
+    parser.add_argument("--environment", "-e", default="dev")
+    parser.add_argument("--local", "-l", action="store_true", default=False)
+    parser.add_argument("--lite", action="store_true", default=True)
+    parser.add_argument("--wait", action="store_true", default=False)
+    args = parser.parse_args(sys.argv[1:])
+
+    model_dir, pipeline_name = mdk.util.framework.resolve_model_and_pipeline(
+        args.model_or_pipeline
     )
-
-    parser.add_argument(
-        "--environment",
-        "-e",
-        choices=("dev", "stage", "prod"),
-        default="dev",
-        help=(
-            "Suffix to use on the end of the GCP config.yaml filename, such"
-            " that the GCP config file is named config/FLAG/gcp_config.yaml"
-            " (where FLAG is one of: %(choices)s  (default: %(default)s)"
-        ),
+    execute_model_pipeline(
+        model_dir=model_dir,
+        pipeline_name=pipeline_name,
+        environment=args.environment,
+        is_local=args.local,
+        is_lite=args.lite,
+        wait=args.wait,
     )
-
-    parser.add_argument(
-        "--local",
-        "-l",
-        help="Run the pipeline locally, instead of submitting to Vertex AI Pipelines",
-        action="store_true",
-        default=False,
-    )
-
-    parser.add_argument(
-        "--lite",
-        help="Enable lite mode (bypass expanded model registry)",
-        action="store_true",
-        default=False,
-    )
-
-    return parser.parse_args(argv[1:])
 
 
 if __name__ == "__main__":

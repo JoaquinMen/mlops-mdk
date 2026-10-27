@@ -12,129 +12,195 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import mdk.config
-import kfp.components
-import kfp.dsl.yaml_component
+"""Core MDK framework helpers for config-only models/ and composable templates/."""
+
+from __future__ import annotations
+
 import logging
+import os
 import pathlib
 from dataclasses import dataclass
-
 from typing import Union
+
+import kfp.components
+import kfp.dsl.yaml_component
+
+import mdk.config
 
 logger = logging.getLogger(__name__)
 
-# Placeholder image string, the Artifact Registry URL will be replaced during postprocessing of the spec file.
 AR_REPO_URL_PLACEHOLDER = "AR_REPO_URL_PLACEHOLDER"
 PIPELINE_CONFIG_BASENAME = "pipeline_config.yml"
+ACTIVE_MODEL_ENV_VAR = "MDK_ACTIVE_MODEL_DIR"
+
+
+@dataclass(frozen=True)
+class ModelPaths:
+    """Centralizes path resolution for config-only `models/<model_name>/` instances."""
+
+    model_dir: pathlib.Path
+
+    def __post_init__(self) -> None:
+        normalized = pathlib.Path(self.model_dir)
+        if ".." in normalized.parts:
+            raise ValueError(
+                f"Unsafe path traversal detected in model_dir: {self.model_dir}"
+            )
+        object.__setattr__(self, "model_dir", normalized)
+
+    @property
+    def config_dir(self) -> pathlib.Path:
+        return self.model_dir / "config"
+
+    @property
+    def state_dir(self) -> pathlib.Path:
+        return self.model_dir / "state"
+
+    @property
+    def build_dir(self) -> pathlib.Path:
+        return self.model_dir / ".build"
+
+    @property
+    def components_build_dir(self) -> pathlib.Path:
+        return self.build_dir / "components"
+
+    @property
+    def pipelines_build_dir(self) -> pathlib.Path:
+        return self.build_dir / "pipelines"
+
+    def get_gcp_config(self, environment: str) -> str:
+        return (self.state_dir / f"{environment}.yml").as_posix()
+
+    def get_general_config(self) -> str:
+        return (self.config_dir / "config.yml").as_posix()
+
+    def get_pipeline_config(self) -> str:
+        return (self.config_dir / PIPELINE_CONFIG_BASENAME).as_posix()
+
+    def get_compiled_component_path(self, slot_name: str) -> pathlib.Path:
+        return self.components_build_dir / f"{slot_name}.yml"
+
+    def get_compiled_pipeline_path(self, pipeline_name: str) -> pathlib.Path:
+        return self.pipelines_build_dir / f"{pipeline_name}.yml"
+
+
+@dataclass(frozen=True)
+class PipelinePaths:
+    """Legacy-compatible path resolver supporting both `models/<name>` and `model_products/`."""
+
+    base: pathlib.Path
+
+    @property
+    def _model_root(self) -> pathlib.Path:
+        env_model = os.environ.get(ACTIVE_MODEL_ENV_VAR)
+        if env_model:
+            return pathlib.Path(env_model)
+        return self.base.parent.parent.parent
+
+    @property
+    def config_dir(self) -> pathlib.Path:
+        return self._model_root / "config"
+
+    @property
+    def state_dir(self) -> pathlib.Path:
+        return self._model_root / "state"
+
+    def get_gcp_config(self, environment: str) -> str:
+        return (self.state_dir / f"{environment}.yml").as_posix()
+
+    def get_general_config(self) -> str:
+        return (self.config_dir / "config.yml").as_posix()
+
+    def get_pipeline_config(self) -> str:
+        return (self.config_dir / PIPELINE_CONFIG_BASENAME).as_posix()
+
+
+def _resolve_active_pipeline_config_path(component_filename: str) -> pathlib.Path:
+    """Determines which `pipeline_config.yml` applies when importing a shared template component."""
+    active_model_dir = os.environ.get(ACTIVE_MODEL_ENV_VAR)
+    if active_model_dir:
+        candidate = (
+            pathlib.Path(active_model_dir) / "config" / PIPELINE_CONFIG_BASENAME
+        )
+        if candidate.is_file():
+            return candidate
+
+    legacy = (
+        pathlib.Path(component_filename).parent.parent.parent
+        / "config"
+        / PIPELINE_CONFIG_BASENAME
+    )
+    if legacy.is_file():
+        return legacy
+
+    # Fallback during standalone unit-test import when no active model is set yet:
+    models_root = pathlib.Path("models")
+    if models_root.is_dir():
+        for model_dir in sorted(models_root.iterdir()):
+            cfg = model_dir / "config" / PIPELINE_CONFIG_BASENAME
+            if cfg.is_file():
+                return cfg
+    return legacy
 
 
 def getTargetImage(
     component_filename: str,
     component_name: str,
 ) -> str:
-    """Given the name of a component, this function reads the component config
-    file and returns the URL of the image it is using, where the Artifact
-    Registry URL is replaced with a placeholder that will later be replaced
-    during postprocessing of the spec file.
+    """Returns placeholder Artifact Registry image URI for a slot component."""
+    pipeline_config_filename = _resolve_active_pipeline_config_path(component_filename)
+    if not pipeline_config_filename.is_file():
+        return f"{AR_REPO_URL_PLACEHOLDER}/standard:latest"
 
-    Args:
-        pipeline_config_filename (str): Path to pipeline config file (which
-            describes the components that comprise the pipeline, etc.)
-        component_name (str): Name of the component whose image URL we would
-            like to infer.
-
-    Returns:
-        str: Image URL that this component will use, where the Artifact
-            Registry URL is replaced with a placeholder that will later be
-            replaced during postprocessing of the spec file.
-    """
-    # Read our config file and build our image name.
-    pipeline_config_filename = (
-        pathlib.Path(component_filename).parent.parent.parent
-        / "config"
-        / PIPELINE_CONFIG_BASENAME
-    )
     pipeline_config = mdk.config.readYAMLConfig(pipeline_config_filename)
-    component_config = pipeline_config["components"][component_name]
+    component_config = pipeline_config.get("components", {}).get(component_name, {})
 
-    # If this is using BYOC, we hardcode the component to use standard.  (We
-    #   need a runner container that has KFP.)
     if "container_specs" in component_config:
         image_artifact = "standard:latest"
-
-    # Otherwise, use what the pipeline config specifies.
     else:
-        image_artifact = component_config["image_artifact"]
+        image_artifact = component_config.get("image_artifact", "standard:latest")
 
-    image_uri = f"{AR_REPO_URL_PLACEHOLDER}/{image_artifact}"
-
-    return image_uri
+    return f"{AR_REPO_URL_PLACEHOLDER}/{image_artifact}"
 
 
 def get_resource_value_from_config(
     pipeline_config_filename: str,
     resource_type: str,
     componentName: str,
-) -> Union[str, int, None]:
-    """Given the name of a component, this function reads the pipeline config
-    file, grabs any relevant resource values if specified, and returns them
-    as a dictionary suitable for KFP's resource setting methods. See more here:
-    https://docs.cloud.google.com/vertex-ai/docs/pipelines/machine-types
-
-    Args:
-        pipeline_config_filename (str): Path to pipeline config file (which
-            describes the components that comprise the pipeline, etc.)
-        resource_type (str): Type of resource to be specified.
-            Options are: "cpu", "mem", "selector_constraint", "accelerator_type",
-            "accelerator_limit"
-        componentName (str): Name of the component whose resources we would
-        like to update.
-
-    Returns:
-        Union[str, int, None]: Formatted value of the resource, or None if not found/applicable.
-            - CPU/Memory: string (e.g., "4", "16G")
-            - Accelerator Limit: int (e.g., 1)
-            - Other: string or object as read from config
-    """
+) -> Union[str, int, dict, None]:
+    """Reads CPU, memory, node selector, or accelerator settings for a slot component."""
     pipeline_config = mdk.config.readYAMLConfig(pipeline_config_filename)
-    component_config = pipeline_config["components"].get(componentName, {})
+    component_config = pipeline_config.get("components", {}).get(componentName, {})
 
     if resource_type == "cpu":
-        return (
-            str(component_config.get(resource_type))
-            if component_config.get(resource_type) is not None
-            else None
-        )
-    elif resource_type == "mem":
-        mem_value = component_config.get(resource_type, None)
+        val = component_config.get("cpu")
+        return str(val) if val is not None else None
+    if resource_type == "mem":
+        mem_value = component_config.get("mem")
         if isinstance(mem_value, (int, float)):
             return f"{int(mem_value)}G"
-        elif isinstance(mem_value, str):
-            # Check if it already has common units "K" (kilobyte), "M" (megabyte), or "G" (gigabyte)
+        if isinstance(mem_value, str):
             if any(unit in mem_value for unit in ["G", "M", "K"]):
                 return mem_value
-            else:
-                try:
-                    float(mem_value)
-                    return f"{mem_value}G"
-                except ValueError:
-                    # Not a number, assume it's already properly formatted or a non-standard unit
-                    return mem_value
-        return mem_value
-    elif resource_type == "selector_constraint":
-        return component_config.get(resource_type, None)
-    elif resource_type == "accelerator_type":
-        return component_config.get(resource_type, None)
-    elif resource_type == "accelerator_limit":
-        accel_limit = component_config.get(resource_type, None)
+            try:
+                float(mem_value)
+                return f"{mem_value}G"
+            except ValueError:
+                return mem_value
+        return None
+    if resource_type in ("selector_constraint", "accelerator_type"):
+        return component_config.get(resource_type)
+    if resource_type == "accelerator_limit":
+        accel_limit = component_config.get("accelerator_limit")
         if accel_limit is not None:
             try:
                 return int(accel_limit)
             except (ValueError, TypeError):
-                print(
-                    f"Warning: Accelerator limit '{accel_limit}' for component '{componentName}' could not be converted to an integer. Setting to None."
+                logger.warning(
+                    "Invalid accelerator_limit '%s' for '%s'; ignoring.",
+                    accel_limit,
+                    componentName,
                 )
-                return None
         return None
     return None
 
@@ -144,63 +210,48 @@ def apply_resource_settings_to_task(
     pipeline_config_filename: str,
     component_name: str,
 ):
-    """
-    Applies resource settings from the pipeline config to a given task object
-    using its individual setter methods.
-
-    Args:
-        task_object: The KFP task object (e.g., result of a component call).
-        pipeline_config_filename (str): Path to the pipeline config file.
-        component_name (str): The name of the component as it appears in the config.
-            component_name will be in kebab-case (my-component-name), and will be
-            converted to snake-case.
-    """
-    component_name = component_name.replace("-", "_")
-
-    # Apply Lite Mode environment variable if enabled
+    """Applies Lite Mode env, active model dir env, CPU/Memory, and accelerator settings to a KFP task."""
+    normalized_name = component_name.replace("-", "_")
     pipeline_config = mdk.config.readYAMLConfig(pipeline_config_filename)
-    if pipeline_config.get("lite", False):
+
+    if pipeline_config.get("lite", True):
         task_object.set_env_variable("MDK_LITE_MODE", "True")
 
-    # Apply CPU limit
+    model_dir = pathlib.Path(pipeline_config_filename).parent.parent
+    task_object.set_env_variable(ACTIVE_MODEL_ENV_VAR, model_dir.as_posix())
+
     cpu_limit = get_resource_value_from_config(
-        pipeline_config_filename, "cpu", component_name
+        pipeline_config_filename, "cpu", normalized_name
     )
     if cpu_limit is not None:
-        task_object.set_cpu_limit(cpu_limit)
+        task_object.set_cpu_limit(str(cpu_limit))
 
-    # Apply Memory limit
     mem_limit = get_resource_value_from_config(
-        pipeline_config_filename, "mem", component_name
+        pipeline_config_filename, "mem", normalized_name
     )
     if mem_limit is not None:
-        task_object.set_memory_limit(mem_limit)
+        task_object.set_memory_limit(str(mem_limit))
 
-    # Apply Node Selector Constraint
     selector_constraint = get_resource_value_from_config(
-        pipeline_config_filename, "selector_constraint", component_name
+        pipeline_config_filename, "selector_constraint", normalized_name
     )
     if selector_constraint is not None:
         if isinstance(selector_constraint, dict):
-            # This is a common pattern for node selectors, if your `add_node_selector_constraint`
-            # supports iterating a dict or takes multiple args.
             for key, value in selector_constraint.items():
                 task_object.add_node_selector_constraint(key, value)
         else:
-            task_object.add_node_selector_constraint(selector_constraint)
+            task_object.add_node_selector_constraint(str(selector_constraint))
 
-    # Apply Accelerator Type
     accelerator_type = get_resource_value_from_config(
-        pipeline_config_filename, "accelerator_type", component_name
+        pipeline_config_filename, "accelerator_type", normalized_name
     )
     if accelerator_type is not None:
-        task_object.set_accelerator_type(accelerator_type)
+        task_object.set_accelerator_type(str(accelerator_type))
 
-    # Apply Accelerator Limit
     accelerator_limit = get_resource_value_from_config(
-        pipeline_config_filename, "accelerator_limit", component_name
+        pipeline_config_filename, "accelerator_limit", normalized_name
     )
-    if accelerator_limit is not None:
+    if isinstance(accelerator_limit, int):
         task_object.set_accelerator_limit(accelerator_limit)
 
     return task_object
@@ -210,188 +261,112 @@ def loadComponentSpec(
     pipeline_config_filename: str,
     componentName: str,
 ) -> kfp.dsl.yaml_component.YamlComponent:
-    """Given the name of a component, this function reads the pipeline config
-    file, infers the location of the spec file from the location of the python,
-    module, and then loads that spec file.
+    """Loads the compiled KFP v2 component spec from `models/<model>/.build/components/<slot>.yml`."""
+    cfg_path = pathlib.Path(pipeline_config_filename)
+    model_paths = ModelPaths(model_dir=cfg_path.parent.parent)
+    isolated_spec = model_paths.get_compiled_component_path(componentName)
+    if isolated_spec.is_file():
+        return kfp.components.load_component_from_file(str(isolated_spec))
 
-    Args:
-        comopnent_config_filename (str): Path to pipeline config file (which
-            describes the components that comprise the pipeline, etc.)
-        component_name (str): Name of the component whose component spec we
-            would like to load.
-
-    Returns:
-        kfp.dsl.yaml_component.YamlComponent: The component loaded from the spec
-            file corresponding to component_name, based on the pipeline config
-            file.
-
-    """
-    # Note that the config dict is cached, so the file is not re-read every time
-    #   this is called.
     pipeline_config = mdk.config.readYAMLConfig(pipeline_config_filename)
     module_path = pipeline_config["components"][componentName]["module_path"]
-    # The spec file has the same name as the Python module, just with a .yml
-    #   file extension instead of .py.
     spec_filename = module_path.removesuffix(".py") + ".yml"
-    component = kfp.components.load_component_from_file(spec_filename)
-    return component
+    return kfp.components.load_component_from_file(spec_filename)
 
 
-def get_pipeline_mapping():
-    """This function searches the model_product/ and examples/ directories to
-    find all of the pipeline names and directories.
+def discover_models(models_root: pathlib.Path | None = None) -> dict[str, pathlib.Path]:
+    """Discovers all config-only model directories under `models/`."""
+    root = models_root or pathlib.Path("models")
+    discovered: dict[str, pathlib.Path] = {}
+    if not root.is_dir():
+        return discovered
+    for entry in sorted(root.iterdir()):
+        if entry.is_dir() and not entry.name.startswith("."):
+            if (entry / "config" / PIPELINE_CONFIG_BASENAME).is_file():
+                discovered[entry.name] = entry
+    return discovered
 
-    Returns:
-        dict[str, pathlib.Path]: A mapping giving the name of each pipeline
-            (keys), with the corresponding directory with the pipeline source
-            (values).
-    """
-    if not pathlib.Path("model_products").is_dir():
+
+def resolve_model_and_pipeline(
+    target: str | None = None,
+    pipeline_override: str | None = None,
+) -> tuple[pathlib.Path, str]:
+    """Resolves a CLI target (either model directory name or pipeline key) to `(model_dir, pipeline_name)`."""
+    models = discover_models()
+    if not models:
         raise RuntimeError(
-            "This process is meant to be run from the top of the source"
-            " directory, such that the model_products directory is a"
-            " subdirectory of the current working directory"
+            "No configured models found under 'models/<model_name>/config/pipeline_config.yml'."
         )
 
-    # Find all the model product directories in the model_products/ and
-    #   examples/ directories.
-    pipeline_mapping = {}
-    model_products_dirs = ("model_products", "examples/model_products")
-    for products_dir in [pathlib.Path(d) for d in model_products_dirs]:
-        # It's OK for examples/model_products/ not to exist.  We already
-        #   verified model_products/ exists.
-        if not products_dir.is_dir():
-            continue
-
-        # For each model product:
-        for model_product in products_dir.iterdir():
-            # Read the pipeline_config.yaml file for this model product.
-            pipeline_config_filename = (
-                model_product / "config" / PIPELINE_CONFIG_BASENAME
+    if target is None:
+        if len(models) == 1:
+            only_model_dir = next(iter(models.values()))
+            pipe_cfg = mdk.config.readYAMLConfig(
+                only_model_dir / "config" / PIPELINE_CONFIG_BASENAME
             )
-            pipeline_config = mdk.config.readYAMLConfig(pipeline_config_filename)
+            pipelines = list(pipe_cfg.get("pipelines", {}).keys())
+            if not pipelines:
+                raise RuntimeError(f"No pipelines defined in {only_model_dir}")
+            chosen = pipeline_override or pipelines[0]
+            return only_model_dir, chosen
+        raise RuntimeError(
+            f"Multiple models exist ({list(models.keys())}); specify a model or pipeline name."
+        )
 
-            # For each pipeline in the pipeline config. get the pipeline name
-            #   and pipeline directory.
-            for pipeline_name, config in pipeline_config["pipelines"].items():
-                module_path = config["module_path"]
-                pipeline_dir = pathlib.Path(module_path).parent
+    # Direct match on model folder name (e.g. `mdk run shipment_delay_demo`)
+    if target in models:
+        model_dir = models[target]
+        pipe_cfg = mdk.config.readYAMLConfig(
+            model_dir / "config" / PIPELINE_CONFIG_BASENAME
+        )
+        pipelines = list(pipe_cfg.get("pipelines", {}).keys())
+        if not pipelines:
+            raise RuntimeError(f"No pipelines configured for model '{target}'.")
+        chosen = pipeline_override or pipelines[0]
+        if chosen not in pipe_cfg["pipelines"]:
+            raise RuntimeError(
+                f"Pipeline '{chosen}' not found in {model_dir / 'config' / PIPELINE_CONFIG_BASENAME}."
+            )
+        return model_dir, chosen
 
-                if pipeline_name in pipeline_mapping:
-                    raise RuntimeError(
-                        f"Error reading {PIPELINE_CONFIG_BASENAME} file(s):"
-                        f" Duplicate pipeline name: {pipeline_name}\nDuplicates"
-                        f" are located at:"
-                        f"\n  - {pipeline_mapping[pipeline_name]}"
-                        f"\n  - {pipeline_dir}"
-                    )
+    # Match on pipeline key across models (e.g. `mdk run shipment_delay_e2e`)
+    for model_dir in models.values():
+        pipe_cfg = mdk.config.readYAMLConfig(
+            model_dir / "config" / PIPELINE_CONFIG_BASENAME
+        )
+        if target in pipe_cfg.get("pipelines", {}):
+            return model_dir, target
 
-                pipeline_mapping[pipeline_name] = pathlib.Path(pipeline_dir)
+    raise RuntimeError(
+        f"Unable to find model or pipeline '{target}'. Available models: {list(models.keys())}"
+    )
 
-    return pipeline_mapping
+
+def get_pipeline_mapping() -> dict[str, pathlib.Path]:
+    """Maps every configured pipeline key across `models/*` to its owning `model_dir`."""
+    mapping: dict[str, pathlib.Path] = {}
+    for model_name, model_dir in discover_models().items():
+        pipe_cfg = mdk.config.readYAMLConfig(
+            model_dir / "config" / PIPELINE_CONFIG_BASENAME
+        )
+        for pipeline_name in pipe_cfg.get("pipelines", {}):
+            if pipeline_name in mapping:
+                raise RuntimeError(
+                    f"Duplicate pipeline key '{pipeline_name}' across '{mapping[pipeline_name]}' and '{model_dir}'."
+                )
+            mapping[pipeline_name] = model_dir
+    return mapping
 
 
 def getPipelineSpecFilename(
     pipeline_name: str,
     config_filename: str | None = None,
 ) -> str:
-    """Given the name of a pipeline, this function reads the pipeline config
-    file and then infers the location of the spec file from the location of
-    the python module.
+    """Returns the compiled pipeline YAML spec path for `pipeline_name`."""
+    if config_filename:
+        cfg_path = pathlib.Path(config_filename)
+        model_paths = ModelPaths(model_dir=cfg_path.parent.parent)
+        return model_paths.get_compiled_pipeline_path(pipeline_name).as_posix()
 
-    Args:
-        pipeline_name (str): Name of the component whose spec filename we
-            would like to infer.
-
-    Returns:
-        str: Spec filename corresponding to the component with name
-            componentName.
-    """
-    # Note that the config dict is cached, so the file is not re-read every time
-    #   this is called.
-    pipeline_config = mdk.config.readYAMLConfig(config_filename)
-    module_path = pipeline_config["pipelines"][pipeline_name]["module_path"]
-    # The spec file has the same name as the Python module, just with a .yml
-    #   file extension instead of .py.
-    return module_path.removesuffix(".py") + ".yml"
-
-
-def get_relative_path(path: str) -> pathlib.Path:
-    """Given the absolute path of a file in the examples/ or model_products/,
-    directory, return the path relative to the base of the source directory.  (A
-    relative path is necessary so that the pipeline can be compiled on one
-    system and then executed on a different system.)
-
-    Example:
-
-    >>> get_relative_path("/path/to/source_code/model_products/foo/bar.py")
-    "model_products/foo/bar.py"
-
-    >>> get_relative_path("/path/to/source_code/examples/model_products/foo/bar.py")
-    "examples/model_products/foo/bar.py"
-
-    Args:
-        path (str): The absolute path of the file of interest.
-
-    Returns:
-        pathlib.Path: The input path, relative to the source directory.
-    """
-    path_ = pathlib.Path(path)
-    dir = _get_path_from_this_onward(path_, "examples")
-    if not dir:
-        dir = _get_path_from_this_onward(path_, "model_products")
-    if not dir:
-        raise RuntimeError(
-            f"Unable to find examples/ or model_products/ in path: {path}"
-        )
-    return dir
-
-
-def _get_path_from_this_onward(
-    path: pathlib.Path,
-    target: str,
-) -> pathlib.Path | None:
-    """ """
-    parts = pathlib.Path(path).parts
-    try:
-        where = parts.index(target)
-    except ValueError:
-        return None
-    return pathlib.Path("/".join(parts[where:]))
-
-
-@dataclass(frozen=True)
-class PipelinePaths:
-    """
-    Centralizes all path logic for pipeline compilation and execution.
-
-    Takes a 'base' path (usually from __file__) and derives all
-    other necessary paths, providing them as POSIX strings
-    ready for use in configs or external systems.
-    """
-
-    base: pathlib.Path
-
-    @property
-    def config_dir(self) -> pathlib.Path:
-        """The 'config/' directory Path object."""
-        return self.base.parent.parent.parent / "config"
-
-    @property
-    def state_dir(self) -> pathlib.Path:
-        """The 'state/' directory Path object."""
-        return self.base.parent.parent.parent / "state"
-
-    # --- Methods that return standardized POSIX strings ---
-
-    def get_gcp_config(self, environment: str) -> str:
-        """Returns the POSIX path string for the environment-specific state file."""
-        return (self.state_dir / f"{environment}.yml").as_posix()
-
-    def get_general_config(self) -> str:
-        """Returns the POSIX path string for the main config.yml."""
-        return (self.config_dir / "config.yml").as_posix()
-
-    def get_pipeline_config(self) -> str:
-        """Returns the POSIX path string for the pipeline_config.yml."""
-        return (self.config_dir / PIPELINE_CONFIG_BASENAME).as_posix()
+    model_dir, resolved_pipeline = resolve_model_and_pipeline(pipeline_name)
+    return ModelPaths(model_dir=model_dir).get_compiled_pipeline_path(resolved_pipeline).as_posix()

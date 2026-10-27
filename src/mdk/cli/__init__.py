@@ -12,6 +12,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""This package contains the command line interface for the MDK."""
-
-from mdk.cli import init as init, list as list, run as run
+"""Command line interface package for MDK."""

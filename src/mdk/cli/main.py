@@ -1,3 +1,4 @@
+#!/usr/bin/env python
 # Copyright 2026 Google LLC.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -12,150 +13,250 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-#!/usr/bin/env python
+"""Top-level `mdk` CLI dispatcher for the Agnostic MLOps Template Framework."""
 
-"""Manage various parts of the MLOps pipeline, including generating a skaffolding of
-template files and running a pipeline job.
-"""
-
-import mdk.cli
-
-# Ensure you import other modules if 'init', 'list', 'run' are in different files
-import mdk.cli.init
-import mdk.cli.list
-import mdk.cli.run
+from __future__ import annotations
 
 import argparse
 import logging
 import sys
 
-PIPELINE_CONFIG_BASENAME = "pipeline_config.yml"
+import mdk.cli.init
+import mdk.cli.list
+import mdk.cli.run
+import mdk.cli.validate
 
 logger = logging.getLogger(__name__)
 
 
-def main():
-    """This is invoked when the script is called from the command line."""
+def _dispatch_infra(**kwargs):
+    from mdk.cli import infra
 
-    logging.basicConfig(format="", level=logging.INFO)
+    return infra.infra(**kwargs)
 
-    # Get our command line arguments.
-    clargs = parseCommandLine(sys.argv)
 
-    # Convert to dict for legacy support
+def _dispatch_seed_data(**kwargs):
+    from mdk.cli import seed_data
+
+    return seed_data.seed_data(**kwargs)
+
+
+def _dispatch_simulate_drift(**kwargs):
+    from mdk.cli import simulate_drift
+
+    return simulate_drift.simulate_drift(**kwargs)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entrypoint invoked by the `mdk` console script."""
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
+    effective_argv = argv if argv is not None else sys.argv
+    clargs = parseCommandLine(effective_argv)
     args_dict = vars(clargs)
 
-    # ---------------------------------------------------------
-    # CORRECTED DISPATCH LOGIC
-    # ---------------------------------------------------------
-    # We simply check if a function was assigned to the parser.
-    # This works for run, list, and init uniformly.
-    if "func" in args_dict:
-        func = args_dict.pop("func")
-        func(**args_dict)
-    else:
-        # No subcommand provided
-        print("Error: No command specified (use: init, list, run)")
+    func = args_dict.pop("func", None)
+    if func is None:
+        logger.error("No command specified.")
         return 1
-
+    func(**args_dict)
     return 0
 
 
-def str_to_bool(value):
-    if isinstance(value, bool):
-        return value
-    if value.lower() in ('yes', 'true', 't', 'y', '1'):
-        return True
-    elif value.lower() in ('no', 'false', 'f', 'n', '0'):
-        return False
-    else:
-        raise argparse.ArgumentTypeError('Boolean value expected.')
-
-
-def parseCommandLine(argv):
-
-    """Get command line arguments and options."""
-
-    # Top-level parser:
+def parseCommandLine(argv: list[str]) -> argparse.Namespace:
+    """Parses `mdk` CLI subcommands and options."""
     parser = argparse.ArgumentParser(
         prog="mdk",
-        description=__doc__,
+        description="MLOps Development Kit (MDK-Lightweight) — Composable Slot & Continuous Training CLI.",
     )
-    subparsers = parser.add_subparsers(required=True)
+    subparsers = parser.add_subparsers(dest="subcommand", required=True)
 
-    # mdk init:
+    # 1. mdk init <model_name>
     parser_init = subparsers.add_parser(
         "init",
-        help="Generate a skeleton of template files to implement various ML Ops processes.",
+        help="Scaffold a new config-only model instance under models/<model_name>/.",
     )
     parser_init.set_defaults(func=mdk.cli.init.init)
     parser_init.add_argument(
-        "--skip-answered",
-        help="Skip asking questions that have already been answered in the .copier-answers.yaml file",
-        action="store_true",
-        default=False,
-    )
-    parser_init.add_argument(
-        "--lite",
-        type=str_to_bool,
-        nargs='?',
-        const=True,
-        default=True,
-        help="Enable lite mode (dev environment only, disabled extended registry). Default is True. Pass False to disable.",
+        "model_name",
+        help="Snake_case identifier for the new model directory under models/.",
     )
     parser_init.add_argument(
         "--overwrite",
-        help="Overwrite existing files without asking.",
         action="store_true",
         default=False,
-    )
-    parser_init.add_argument(
-        "--verbose",
-        help="Controls the verbosity.",
-        action="store_true",
-        default=False,
+        help="Overwrite existing config files if present.",
     )
 
-    # 3. mdk list:
+    # 2. mdk list
     parser_list = subparsers.add_parser(
         "list",
-        help="List the pipelines that are available to run.",
+        help="List all configured models, pipelines, and bound template slots.",
     )
     parser_list.set_defaults(func=mdk.cli.list.list)
 
-    # 4. mdk run:
+    # 3. mdk validate
+    parser_validate = subparsers.add_parser(
+        "validate",
+        help="Validate config-only model purity, YAML schemas, and Slot I/O contracts.",
+    )
+    parser_validate.set_defaults(func=mdk.cli.validate.validate)
+    parser_validate.add_argument(
+        "--model",
+        "-m",
+        default=None,
+        help="Optional model name under models/ (defaults to validating all discovered models).",
+    )
+
+    # 4. mdk run
     parser_run = subparsers.add_parser(
         "run",
-        help="Run a Vertex Pipeline job, using the mdk_run.yml file",
+        help="Build images (Cloud Build default), compile KFP v2 spec into .build/, and submit PipelineJob.",
     )
     parser_run.set_defaults(func=mdk.cli.run.run)
-
     parser_run.add_argument(
         "pipeline_name",
-        help=f"The name of the pipeline to run (from {PIPELINE_CONFIG_BASENAME}).",
         nargs="?",
         default=None,
+        help="Model folder name (e.g. shipment_delay_demo) or pipeline key.",
     )
     parser_run.add_argument(
         "--environment",
+        "--env",
         "-e",
+        dest="environment",
         choices=("dev", "stage", "prod"),
         default="dev",
-        help="Suffix to use on the end of the GCP config.yaml filename.",
+        help="Target deployment environment (reads models/<name>/state/<env>.yml).",
     )
     parser_run.add_argument(
         "--local",
         "-l",
-        help="Run the pipeline locally, instead of submitting to Vertex AI Pipelines",
         action="store_true",
         default=False,
+        help="Run pipeline locally with kfp.local.DockerRunner instead of Vertex AI Pipelines.",
     )
-
+    parser_run.add_argument(
+        "--local-docker",
+        action="store_true",
+        default=False,
+        help="Build and push images using local Docker daemon instead of Google Cloud Build.",
+    )
     parser_run.add_argument(
         "--lite",
-        help="Enable lite mode (bypass expanded model registry)",
+        action="store_true",
+        default=True,
+        help="Enable MDK Lite Mode (native Vertex AI Model Registry without Cloud SQL).",
+    )
+    parser_run.add_argument(
+        "--wait",
         action="store_true",
         default=False,
+        help="Block until the submitted Vertex AI PipelineJob completes.",
+    )
+
+    # 5. mdk infra <up|destroy>
+    parser_infra = subparsers.add_parser(
+        "infra",
+        help="Provision or destroy single-project MDK Lite + Continuous Training infrastructure via Terraform.",
+    )
+    parser_infra.set_defaults(func=_dispatch_infra)
+    parser_infra.add_argument(
+        "action",
+        choices=("up", "destroy"),
+        help="Infrastructure lifecycle action.",
+    )
+    parser_infra.add_argument(
+        "--model",
+        "-m",
+        default="shipment_delay_demo",
+        help="Model instance whose state/<env>.yml will be populated.",
+    )
+    parser_infra.add_argument(
+        "--environment",
+        "--env",
+        "-e",
+        dest="environment",
+        choices=("dev", "stage", "prod"),
+        default="dev",
+        help="Target environment name.",
+    )
+    parser_infra.add_argument(
+        "--project",
+        "-p",
+        default=None,
+        help="Google Cloud project ID (defaults to GOOGLE_CLOUD_PROJECT or gcloud config).",
+    )
+    parser_infra.add_argument(
+        "--region",
+        "-r",
+        default="us-central1",
+        help="Google Cloud region (default: us-central1).",
+    )
+    parser_infra.add_argument(
+        "--auto-approve",
+        action="store_true",
+        default=True,
+        help="Pass -auto-approve to Terraform.",
+    )
+
+    # 6. mdk seed-data
+    parser_seed = subparsers.add_parser(
+        "seed-data",
+        help="Generate synthetic baseline Logistics Shipment Delay tables in BigQuery.",
+    )
+    parser_seed.set_defaults(func=_dispatch_seed_data)
+    parser_seed.add_argument(
+        "--model",
+        "-m",
+        default="shipment_delay_demo",
+        help="Model instance name.",
+    )
+    parser_seed.add_argument(
+        "--environment",
+        "--env",
+        "-e",
+        dest="environment",
+        default="dev",
+        help="Target environment name.",
+    )
+    parser_seed.add_argument(
+        "--rows",
+        type=int,
+        default=6000,
+        help="Number of baseline shipment records to seed.",
+    )
+
+    # 7. mdk simulate-drift
+    parser_drift = subparsers.add_parser(
+        "simulate-drift",
+        help="Inject winter-storm feature drift, send live endpoint traffic, and trigger Model Monitoring v2.",
+    )
+    parser_drift.set_defaults(func=_dispatch_simulate_drift)
+    parser_drift.add_argument(
+        "--model",
+        "-m",
+        default="shipment_delay_demo",
+        help="Model instance name.",
+    )
+    parser_drift.add_argument(
+        "--environment",
+        "--env",
+        "-e",
+        dest="environment",
+        default="dev",
+        help="Target environment name.",
+    )
+    parser_drift.add_argument(
+        "--rows",
+        type=int,
+        default=500,
+        help="Number of drifted winter-storm records to inject.",
+    )
+    parser_drift.add_argument(
+        "--online-requests",
+        type=int,
+        default=100,
+        help="Number of live Vertex AI Endpoint prediction requests to send.",
     )
 
     return parser.parse_args(argv[1:])

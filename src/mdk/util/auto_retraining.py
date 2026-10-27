@@ -12,17 +12,88 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import yaml
-import mdk.util.storage
-import mdk.util.framework
-import mdk.pipeline_tools.compile_pipeline
+"""Utilities for registering event-driven Continuous Training configs keyed by ModelMonitor ID."""
+
+from __future__ import annotations
+
 import logging
 import os
+import tempfile
 from typing import Optional
+
+import yaml
+
+import mdk.pipeline_tools.compile_pipeline
+import mdk.util.framework
+import mdk.util.storage
 
 logger = logging.getLogger(__name__)
 
 RETRAINING_CONFIG_FILENAME = "retraining_config.yml"
+
+
+def write_monitor_retraining_config(
+    monitor_id: str,
+    gcs_bucket_root: str,
+    pipeline_root: str,
+    pipeline_runner_sa: str,
+    training_pipeline_spec_uri: str,
+    experiment_name: str,
+    project_id: str,
+    region: str,
+    environment: str,
+    model_dir: str,
+    pipeline_name: str = "shipment_delay_e2e",
+) -> str:
+    """Uploads `retraining_config.yml` keyed directly by `monitor-<MONITOR_ID>` on GCS.
+
+    Vertex AI Model Monitoring v2 Pub/Sub notifications carry
+    `projects/<NUM>/locations/<REG>/modelMonitors/<MONITOR_ID>/modelMonitoringJobs/<JOB_ID>`.
+    Keying by `monitor-<MONITOR_ID>` lets the Cloud Run CT Submission Service resolve
+    the exact immutable pipeline spec URI without fragile job/schedule subfolder guesses.
+    """
+    bucket_uri = gcs_bucket_root
+    if not bucket_uri.startswith("gs://"):
+        bucket_uri = f"gs://{bucket_uri}"
+    bucket_uri = bucket_uri.rstrip("/")
+
+    staging_root = pipeline_root
+    if not staging_root.startswith("gs://"):
+        staging_root = f"gs://{staging_root}"
+
+    gcs_retraining_config_uri = (
+        f"{bucket_uri}/retraining-configs/monitor-{monitor_id}/{RETRAINING_CONFIG_FILENAME}"
+    )
+
+    retraining_config = {
+        "project_id": project_id,
+        "region": region,
+        "gcs_bucket_root": bucket_uri,
+        "pipeline_root": staging_root,
+        "pipeline_runner_sa": pipeline_runner_sa,
+        "experiment_name": experiment_name,
+        "pipeline_name": pipeline_name,
+        "training_pipeline_spec_uri": training_pipeline_spec_uri,
+        "model_dir": model_dir,
+        "parameters": {
+            "environment": environment,
+        },
+    }
+
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix="_retraining_config.yml", delete=False, encoding="utf-8"
+    ) as tmp:
+        yaml.safe_dump(retraining_config, tmp, sort_keys=False)
+        tmp_path = tmp.name
+
+    try:
+        mdk.util.storage.upload(tmp_path, gcs_retraining_config_uri)
+        logger.info("Uploaded retraining trigger config to %s", gcs_retraining_config_uri)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+    return gcs_retraining_config_uri
 
 
 def set_up_retraining_via_model_monitoring(
@@ -31,143 +102,39 @@ def set_up_retraining_via_model_monitoring(
     pipeline_root: str,
     pipeline_runner_sa: str,
     training_pipeline_name: str,
-    inference_pipeline_name: str,
+    inference_pipeline_name: Optional[str],
     experiment_name: str,
     region: str,
     ar_repo: str,
     environment: str,
-    app_root: str,
+    app_root: str = "/app",
     job_id: Optional[str] = None,
     schedule_id: Optional[str] = None,
-):
-    """
-    Compiles, configures, and uploads artifacts needed for an automatic
-    retraining pipeline trigger. If both job_id and schedule_id are provided,
-    it uploads artifacts for both.
-
-    Args:
-        monitor_id: The ModelMonitor resource id.
-        job_id: The ModelMonitoringJob resource id.
-        schedule_id: The ModelMonitoring Schedule resource id.
-        gcs_bucket_root: The root GCS bucket for storing artifacts.
-        pipeline_root: GCS location for storing pipeline artifacts.
-        pipeline_runner_sa: Service Account to be used for running Vertex Pipeline.
-        training_pipeline_name: The name of the training pipeline to compile.
-        inference_pipeline_name: The name of the inference pipeline to compile.
-        experiment_name: The name of the Vertex Experiment to be attached with the pipeline.
-        region: The GCP region.
-        ar_repo: Artifact registry repo to use for compiling the image
-        environment: The environment pipeline parameter.
-        app_root: The parent directory of the config directory (e.g. /app)
-    """
-    logger.info("Setting up artifacts for automatic retraining trigger...")
-
-    if not job_id and not schedule_id:
-        raise ValueError(
-            "Either job_id or schedule_id must be provided for setting up retraining."
-        )
-
-    pipeline_mapping = mdk.util.framework.get_pipeline_mapping()
-
-    # # 2. Compile both pipelines
-    for pipeline_name in (training_pipeline_name, inference_pipeline_name):
-        logger.info(f"Compiling: {pipeline_name}")
-        if pipeline_name not in pipeline_mapping:
-            raise RuntimeError(
-                f"Unable to find pipeline: {pipeline_name}  (Does it exist in the"
-                f" in the pipeline base dir files?)"
-            )
-        pipeline_dir = pipeline_mapping[pipeline_name]
-        # TODO: Note that this will use the image with the :latest tag.  This
-        #   could lead to a problem if someone builds an image after this
-        #   completes but before the pipeline starts.  Maybe pass the current
-        #   image digest as a parameter to the pipeline, so that it can be
-        #   passed here via the tags argument?
-        mdk.pipeline_tools.compile_pipeline.compilePipeline(pipeline_dir, ar_repo)
-
-    # Define the local paths where the compiler is expected to save the specs
-    pipeline_dir = pipeline_mapping[training_pipeline_name]
-    pipeline_config_filename_relative_path = (
-        pipeline_dir.parent.parent
-        / "config"
-        / mdk.util.framework.PIPELINE_CONFIG_BASENAME
+    project_id: Optional[str] = None,
+) -> str:
+    """Backward-compatible helper invoked by `VertexAIMonitoringProvider`."""
+    model_dir, resolved_pipeline = mdk.util.framework.resolve_model_and_pipeline(
+        training_pipeline_name
     )
-    pipeline_config_filename_abs_path = os.path.join(
-        app_root, pipeline_config_filename_relative_path
+    bucket_clean = gcs_bucket_root.removeprefix("gs://").rstrip("/")
+    spec_uri = f"gs://{bucket_clean}/pipelines/{model_dir.name}/{resolved_pipeline}.yml"
+
+    resolved_project = project_id or os.environ.get("GOOGLE_CLOUD_PROJECT", "")
+    if not resolved_project and "/" in ar_repo:
+        parts = ar_repo.split("/")
+        if len(parts) >= 2:
+            resolved_project = parts[1]
+
+    return write_monitor_retraining_config(
+        monitor_id=monitor_id,
+        gcs_bucket_root=gcs_bucket_root,
+        pipeline_root=pipeline_root,
+        pipeline_runner_sa=pipeline_runner_sa,
+        training_pipeline_spec_uri=spec_uri,
+        experiment_name=experiment_name,
+        project_id=resolved_project,
+        region=region,
+        environment=environment,
+        model_dir=model_dir.as_posix(),
+        pipeline_name=resolved_pipeline,
     )
-    training_pipeline_spec_path = mdk.util.framework.getPipelineSpecFilename(
-        training_pipeline_name, pipeline_config_filename_abs_path
-    )
-
-    pipeline_dir = pipeline_mapping[inference_pipeline_name]
-    pipeline_config_filename_relative_path = (
-        pipeline_dir.parent.parent
-        / "config"
-        / mdk.util.framework.PIPELINE_CONFIG_BASENAME
-    )
-    pipeline_config_filename_abs_path = os.path.join(
-        app_root, pipeline_config_filename_relative_path
-    )
-    inference_pipeline_spec_path = mdk.util.framework.getPipelineSpecFilename(
-        inference_pipeline_name, pipeline_config_filename_abs_path
-    )
-
-    # 2. Determine all GCS locations to upload to.
-    upload_targets = []
-    gcs_monitor_folder_path = os.path.join(
-        gcs_bucket_root, "retraining-configs", f"monitor-{monitor_id}"
-    )
-
-    if job_id:
-        upload_targets.append(os.path.join(gcs_monitor_folder_path, f"job-{job_id}"))
-    if schedule_id:
-        upload_targets.append(
-            os.path.join(gcs_monitor_folder_path, f"schedule-{schedule_id}")
-        )
-
-    # 3. Create the retraining config file locally
-    # This config is generic and doesn't contain the GCS paths for the specs yet.
-    retraining_config = {
-        "gcs_bucket_root": gcs_bucket_root,
-        "region": region,
-        "pipeline_root": pipeline_root,
-        "pipeline_runner_sa": pipeline_runner_sa,
-        "experiment_name": experiment_name,
-        "parameters": {"environment": environment},
-    }
-
-    # 4. Loop through each target, update the config with specific URIs, and upload everything.
-    for gcs_target_path in upload_targets:
-        logger.info(f"Uploading retraining artifacts to: {gcs_target_path}")
-
-        # Define GCS URIs for the artifacts for this specific target path
-        gcs_training_spec_uri = os.path.join(
-            gcs_target_path, "training_pipeline_spec.yml"
-        )
-        gcs_inference_spec_uri = os.path.join(
-            gcs_target_path, "inference_pipeline_spec.yml"
-        )
-        gcs_retraining_config_uri = os.path.join(
-            gcs_target_path, RETRAINING_CONFIG_FILENAME
-        )
-
-        # Add the specific spec URIs to the config for this target
-        retraining_config["inference_pipeline_spec_uri"] = gcs_inference_spec_uri
-        retraining_config["training_pipeline_spec_uri"] = gcs_training_spec_uri
-
-        # Write the finalized config to a local file
-        with open(RETRAINING_CONFIG_FILENAME, "w") as fout:
-            fout.write(yaml.safe_dump(retraining_config, indent=4))
-
-        try:
-            mdk.util.storage.upload(
-                RETRAINING_CONFIG_FILENAME, gcs_retraining_config_uri
-            )
-            mdk.util.storage.upload(training_pipeline_spec_path, gcs_training_spec_uri)
-            mdk.util.storage.upload(
-                inference_pipeline_spec_path, gcs_inference_spec_uri
-            )
-            logger.info(f"Successfully uploaded artifacts for {gcs_target_path}")
-        except Exception as e:
-            e.add_note(f"Failed to upload retraining artifacts to {gcs_target_path}")
-            raise

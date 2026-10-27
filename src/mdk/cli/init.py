@@ -12,109 +12,125 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Generate a skeleton of template files to implement various ML Ops processes."""
+"""Scaffold a config-only model instance under `models/<model_name>/`."""
 
-import copier
-import pathlib
-import shutil
-import os
+from __future__ import annotations
+
 import logging
+import pathlib
+import re
+
+import yaml
 
 logger = logging.getLogger(__name__)
+
+_MODEL_SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 
 
 def init(
     *,
-    skip_answered: bool,
-    overwrite: bool,
-    verbose: bool,
-    lite: bool = False,
-):
-    """Generate a skeleton of template files to implement various ML Ops processes.
+    model_name: str,
+    overwrite: bool = False,
+    **_kwargs,
+) -> pathlib.Path:
+    """Creates a config-only model directory under `models/<model_name>/config/`."""
+    if not _MODEL_SLUG_RE.match(model_name):
+        raise ValueError(
+            f"Invalid model_name '{model_name}'. Expected lowercase snake_case matching {_MODEL_SLUG_RE.pattern}."
+        )
 
-    Args:
-        skip_answered (bool): Skip asking questions that have already been
-            answered in the .copier-answers.yaml file
-        overwrite (bool): If a target file already exists, then instead of
-            asking whether it should be overwritten, just overwrite it without
-            asking.
-        verbose (bool): Controls the verbosity. If True, displays all logs
-            from the template generation process.
-        lite (bool): Enable lite mode (dev environment only, disabled extended registry).
-    """
-    # Find our templates:
-    templates_dir = pathlib.Path(__file__).parent.parent.parent.parent / "templates"
-    if not templates_dir.is_dir():
-        # Fallback to searching upwards for 'templates' directory
-        current = pathlib.Path(__file__).parent
-        while current != current.parent:
-            if (current / "templates").is_dir():
-                templates_dir = current / "templates"
-                break
-            current = current.parent
+    model_dir = pathlib.Path("models") / model_name
+    config_dir = model_dir / "config"
+    state_dir = model_dir / "state"
 
-    # Run Copier.
-    dest_dir = "."
-    exclude_list = [".github/workflows"] if lite else []
-    copier.run_copy(
-        src_path=str(templates_dir),
-        dst_path=dest_dir,
-        defaults=skip_answered,
-        overwrite=overwrite,
-        quiet=not verbose,
-        data={"lite": lite},
-        exclude=exclude_list,
+    if config_dir.exists() and any(config_dir.iterdir()) and not overwrite:
+        raise FileExistsError(
+            f"Model directory '{model_dir}' already exists. Pass --overwrite to replace."
+        )
+
+    config_dir.mkdir(parents=True, exist_ok=True)
+    state_dir.mkdir(parents=True, exist_ok=True)
+
+    kebab_name = model_name.replace("_", "-")
+    pipeline_cfg = {
+        "lite": True,
+        "images": {
+            "standard": {
+                "artifact": "standard:latest",
+                "build_config_dir": "templates/images/standard",
+            },
+            "serving": {
+                "artifact": "tabular-serving:latest",
+                "build_config_dir": "templates/images/serving",
+            },
+        },
+        "pipelines": {
+            f"{model_name}_e2e": {
+                "description": f"End-to-end training, Champion/Challenger promotion, serving & drift CT for {model_name}",
+                "function": "pipeline",
+                "module_path": "templates/pipelines/e2e_ct_pipeline/pipeline.py",
+            }
+        },
+        "components": {
+            "preprocess": {
+                "function": "preprocess",
+                "module_path": "templates/preprocessing/bq_tabular/component.py",
+                "image_artifact": "standard:latest",
+                "cpu": "2",
+                "mem": "8G",
+            },
+            "train": {
+                "function": "train",
+                "module_path": "templates/training/xgboost_sklearn/component.py",
+                "image_artifact": "standard:latest",
+                "cpu": "4",
+                "mem": "16G",
+            },
+            "evaluate": {
+                "function": "evaluate",
+                "module_path": "templates/evaluation/champion_challenger/component.py",
+                "image_artifact": "standard:latest",
+                "cpu": "2",
+                "mem": "8G",
+            },
+            "serve": {
+                "function": "serve",
+                "module_path": "templates/serving/vertex_online_endpoint/component.py",
+                "image_artifact": "standard:latest",
+                "cpu": "2",
+                "mem": "4G",
+            },
+            "monitor": {
+                "function": "monitor",
+                "module_path": "templates/monitoring/vertex_drift_monitor/component.py",
+                "image_artifact": "standard:latest",
+                "cpu": "2",
+                "mem": "4G",
+            },
+        },
+    }
+
+    general_cfg = {
+        "general": {
+            "model_name": f"{kebab_name}-predictor",
+            "model_inference_reference": "champion",
+        },
+        "training": {
+            "cron_schedule": "0 2 * * 0",
+        },
+        "evaluation": {
+            "primary_metric": "roc_auc",
+            "higher_is_better": True,
+            "min_threshold": 0.70,
+            "min_improvement_delta": 0.005,
+        },
+    }
+
+    (config_dir / "pipeline_config.yml").write_text(
+        yaml.safe_dump(pipeline_cfg, sort_keys=False), encoding="utf-8"
     )
-
-    # Copy the MDK library (without the command line) into the target project.
-    #   This is a temporary measure; eventually, the MDK will be distributed
-    #   via a dependency in pyproject.toml, but that requires the MDK to be
-    #   available on Nexus.
-    copy_mdk_lib()
-
-    logger.info("Initialization complete.")
-
-
-def copy_mdk_lib():
-    """This function copies the MDK library into the target project.
-
-    This is a temporary measure; eventually, the MDK will be distributed via a
-    dependency in pyproject.toml.  The reason we don't do that yet is because,
-    for pip to find the MDK, it would require the MDK to be available on Nexus.
-    """
-    logger.info("Copying MDK...")
-
-    src_mdk_dir = pathlib.Path(__file__).parent.parent
-    dest_mdk_dir = pathlib.Path("src/mdk")
-    dest_mdk_dir.mkdir(exist_ok=True)
-
-    exclude = ["__pycache__"]
-
-    for dirpath, _, filenames in os.walk(src_mdk_dir):
-        for filename in filenames:
-            src = pathlib.Path(dirpath) / filename
-            dest = dest_mdk_dir / src.relative_to(src_mdk_dir)
-
-            # Skip this file if any part of the directory has a name that is in
-            #   our exclude list.
-            if any(part in exclude for part in dirpath.split("/")):
-                continue
-
-            # Create the destination directory if it does not exist.
-            if not dest.parent.is_dir():
-                logger.info(f"Creating: {dest.parent}")
-                dest.parent.mkdir(parents=True)
-
-            # Copy the file.
-            try:
-                shutil.copy(src, dest)
-            except shutil.SameFileError as e:
-                e.add_note(
-                    "This error can happen if the source mdk and the"
-                    " destination mdk are the same (i.e. the source mdk is"
-                    " being told to install itself on top of itself). If you"
-                    " would like to re-run mdk init. you should not be trying"
-                    " to overwrite the MDK with itself.  Use a separate"
-                    " destination directory."
-                )
-                raise
+    (config_dir / "config.yml").write_text(
+        yaml.safe_dump(general_cfg, sort_keys=False), encoding="utf-8"
+    )
+    logger.info("Initialized config-only model skeleton at %s", model_dir)
+    return model_dir

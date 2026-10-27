@@ -14,20 +14,17 @@
 
 """This contains a utility function that updates the kfp_config file."""
 
+import copy
+import functools
+
 import google.cloud.storage
 import yaml
-import functools
-import copy
 
 _CLOUD_RESOURCES_PATH = "cloud-infrastructure/gcp/cloud-resources.yaml"
 
 
-@functools.cache
 def readYAMLConfig(config_filename: str) -> dict:
     """Read a YAML config file.
-
-    Note that this function uses the functools.cache decorator, so that each
-    config file will only be read once per invocation of the Python interpreter.
 
     Args:
         config_filename (str): Filename of YAML file to be read.
@@ -36,10 +33,9 @@ def readYAMLConfig(config_filename: str) -> dict:
         dict: A dict containing the parsed contents of the YAML file.
     """
     with open(config_filename, "r", encoding="utf-8") as fin:
-        return yaml.safe_load(fin)
+        return yaml.safe_load(fin) or {}
 
 
-@functools.cache
 def readAndMergeYAMLConfig(
     config_filename: str,
     environment: str | None = None,
@@ -47,19 +43,16 @@ def readAndMergeYAMLConfig(
     """Read a YAML config file. If an env is specified, merges the environment
     specific config with the placeholders in the rest of the config.
 
-    Note that this function uses the functools.cache decorator, so that each
-    config file will only be read once per invocation of the Python interpreter.
-
     Args:
         config_filename (str): Filename of YAML file to be read.
         environment (str): The environment to use (e.g., 'prod', 'stage',
-            'train').
+            'dev').
 
     Returns:
         dict: The final, merged, and formatted configuration dictionary.
     """
     with open(config_filename, "r", encoding="utf-8") as f:
-        full_config = yaml.safe_load(f)
+        full_config = yaml.safe_load(f) or {}
 
     # Get a deep copy of the common config to avoid modifying it in place
     full_config_copy = copy.deepcopy(full_config)
@@ -73,8 +66,8 @@ def readAndMergeYAMLConfig(
     # Merge the overrides into the common config
     final_config = _deep_merge(full_config_copy, env_overrides)
 
-    # Remove environments key as it is no longer needed
-    del final_config["environments"]
+    # Remove environments key if present
+    final_config.pop("environments", None)
 
     return final_config
 

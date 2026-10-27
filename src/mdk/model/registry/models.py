@@ -14,8 +14,9 @@
 
 """Defines the Pydantic models used for configuration validation."""
 
+from typing import Any, Dict, List, Optional
+
 import yaml
-from typing import List, Dict, Optional, Any
 from pydantic import BaseModel, Field
 
 import mdk.config
@@ -28,9 +29,7 @@ class VertexAISettings(BaseModel):
     model_version_aliases: Optional[List[str]] = []
     model_version_description: Optional[str] = None
     # Default serving container image:
-    serving_container_image_uri: Optional[
-        str
-    ]  # = "us-docker.pkg.dev/project-id/ar-repo-name/placeholder-serving-container:latest"
+    serving_container_image_uri: Optional[str] = None
     serving_container_ports: Optional[List[int]] = [8080]
     model_labels: Dict[str, str] = {}
 
@@ -38,8 +37,8 @@ class VertexAISettings(BaseModel):
 class ExpandedModelRegistrySettings(BaseModel):
     """Settings specific to the  expanded Model Registry."""
 
-    major_version: int
-    minor_version: int
+    major_version: int = 1
+    minor_version: int = 0
     training_data_uri: Optional[str] = None
     model_semantic_version: Optional[str] = None
     path_to_production_projects: Dict[str, str] = {}
