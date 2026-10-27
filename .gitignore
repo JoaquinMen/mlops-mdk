@@ -1,0 +1,32 @@
+# Python & uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Per-model isolated KFP compiled specs & local execution outputs
+models/*/.build/
+local_outputs/
+retraining_config.yml
+
+# Terraform state & caches
+**/.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+*.tfvars
+!*.tfvars.example
+
+# Environment & credentials
+.env
+*.pem
+*credentials*.json
