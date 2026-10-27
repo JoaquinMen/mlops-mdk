@@ -15,6 +15,7 @@
 """Implements the SerializerStrategy for XGBoost models."""
 
 from typing import Any
+
 from mdk.model.io.base import SerializerStrategy
 
 

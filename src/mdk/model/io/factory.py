@@ -16,6 +16,7 @@
 
 import logging
 from typing import Any, Type
+
 from mdk.model.io.base import SerializerStrategy
 from mdk.model.io.pickle import PickleSerializer
 from mdk.model.io.pytorch import PyTorchSerializer

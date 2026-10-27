@@ -1,0 +1,92 @@
+"""Unit tests for Lite-Mode registry facade and storage utilities."""
+
+from __future__ import annotations
+
+from unittest.mock import MagicMock, patch
+
+from mdk.config import GCPConfig
+from mdk.model.registry import get_model_uri_for_inference, upload_model
+from mdk.model.registry.models import (
+    ExpandedModelRegistrySettings,
+    ModelRegistryConfig,
+    RegistryAppConfig,
+    VertexAISettings,
+)
+from mdk.util import storage as mdk_storage
+
+
+def test_registry_upload_and_inference_uri_facade_lite_mode():
+    """Verifies upload_model and get_model_uri_for_inference wire through ProviderFactory in Lite Mode."""
+    gcp_cfg = GCPConfig(
+        project_id="fedex-mlops",
+        region="us-central1",
+        pipeline_service_account="sa@fedex-mlops.iam.gserviceaccount.com",
+        data_bucket="fedex-mlops-dev-mdk-data",
+        pipeline_staging_dir="gs://fedex-mlops-dev-mdk-data/staging",
+        artifact_registry_repo="us-central1-docker.pkg.dev/fedex-mlops/ml-pipelines-repo",
+        experiment_name="exp",
+        deployment_environment="dev",
+    )
+    reg_cfg = RegistryAppConfig(
+        gcp=gcp_cfg,
+        metadata=ModelRegistryConfig(
+            vertex_ai_model_registry_settings=VertexAISettings(
+                model_name="shipment-delay-predictor",
+                serving_container_image_uri="us-central1-docker.pkg.dev/fedex-mlops/ml-pipelines-repo/tabular-serving:latest",
+                model_version_aliases=["champion"],
+            ),
+            expanded_model_registry_settings=ExpandedModelRegistrySettings(),
+        ),
+    )
+
+    fake_provider = MagicMock()
+    fake_provider.upload.return_value = "projects/111/locations/us-central1/models/555"
+    fake_provider.get_model_uri_for_inference.return_value = "gs://fedex-mlops-dev-mdk-data/models/v1"
+
+    with patch("mdk.model.registry.ProviderFactory.get_provider", return_value=fake_provider):
+        res_name = upload_model(
+            config=reg_cfg,
+            artifact_folder_uri="gs://fedex-mlops-dev-mdk-data/models/v1",
+            performance_metrics_summary={"roc_auc": 0.88},
+            vertex_ai_pipeline_job_run_id="job-1",
+        )
+        uri = get_model_uri_for_inference(
+            model_reference_config_data={
+                "lite": True,
+                "model_name": "shipment-delay-predictor",
+                "model_inference_reference": "champion",
+            },
+            gcp_project_id="fedex-mlops",
+            gcp_region="us-central1",
+            expanded_model_registry_endpoint="",
+        )
+
+    assert res_name == "projects/111/locations/us-central1/models/555"
+    assert uri == "gs://fedex-mlops-dev-mdk-data/models/v1"
+
+
+def test_storage_local_and_gcs_upload_download(tmp_path):
+    """Verifies mdk.util.storage local copy and GCS upload/download helpers."""
+    src_file = tmp_path / "source.txt"
+    src_file.write_text("hello-mdk", encoding="utf-8")
+
+    local_dest = tmp_path / "nested" / "dest.txt"
+    mdk_storage.upload(str(src_file), str(local_dest), mkdir=True)
+    assert local_dest.read_text(encoding="utf-8") == "hello-mdk"
+
+    local_dl = tmp_path / "downloaded.txt"
+    mdk_storage.download(str(local_dest), str(local_dl))
+    assert local_dl.read_text(encoding="utf-8") == "hello-mdk"
+
+    fake_blob = MagicMock()
+    fake_bucket = MagicMock()
+    fake_bucket.blob.return_value = fake_blob
+    fake_client = MagicMock()
+    fake_client.get_bucket.return_value = fake_bucket
+
+    with patch("mdk.util.storage.google.cloud.storage.Client", return_value=fake_client):
+        mdk_storage.upload(str(src_file), "gs://my-bucket/folder/obj.txt")
+        mdk_storage.download("gs://my-bucket/folder/obj.txt", str(local_dl))
+
+    fake_blob.upload_from_filename.assert_called_once_with(str(src_file))
+    fake_blob.download_to_filename.assert_called_once_with(str(local_dl))

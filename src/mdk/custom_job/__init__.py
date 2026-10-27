@@ -23,9 +23,9 @@ from mdk.custom_job.models import (
     ScriptJobSpecificConfig,
 )
 from mdk.custom_job.utils import (
-    handle_custom_job_if_configured,
     create_and_run_vertex_custom_job_direct,
     create_and_run_vertex_custom_job_from_script,
+    handle_custom_job_if_configured,
 )
 
 __all__ = [

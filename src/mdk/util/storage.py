@@ -16,11 +16,12 @@
 Cloud Storage.
 """
 
-import google.cloud.storage
+import logging
+import os
 import pathlib
 import shutil
-import os
-import logging
+
+import google.cloud.storage
 
 logger = logging.getLogger(__name__)
 

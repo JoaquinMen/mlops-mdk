@@ -15,15 +15,15 @@
 """Public facade function for the model.registry module."""
 
 import logging
-from typing import Optional, Dict, Any, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from google.cloud import aiplatform
 
-from mdk.model.registry.models import RegistryAppConfig
-from mdk.model.registry.providers.factory import ProviderFactory
 from mdk.model.registry.clients.expanded_model_registry import (
     ExpandedModelRegistryClient,
 )
+from mdk.model.registry.models import RegistryAppConfig
+from mdk.model.registry.providers.factory import ProviderFactory
 
 logger = logging.getLogger(__name__)
 

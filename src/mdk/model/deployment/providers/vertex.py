@@ -15,19 +15,18 @@
 """Implements the VertexAIDeploymentProvider for Google Cloud Vertex AI."""
 
 import logging
-from typing import Dict, Any, Optional
+import os
+from typing import Any, Dict, Optional
 
 from google.cloud import aiplatform
 
-import os
-
 import mdk.config
-from mdk.model.deployment.providers.base import DeploymentProvider
+from mdk.model.deployment import strategies
 from mdk.model.deployment.models import DeploymentAppConfig
+from mdk.model.deployment.providers.base import DeploymentProvider
 from mdk.model.registry.clients.expanded_model_registry import (
     ExpandedModelRegistryClient,
 )
-from mdk.model.deployment import strategies
 
 logger = logging.getLogger(__name__)
 

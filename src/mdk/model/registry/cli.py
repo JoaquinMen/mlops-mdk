@@ -15,10 +15,11 @@
 """CLI for the model.registry module."""
 
 import argparse
-import logging
-import sys
-import os
 import json
+import logging
+import os
+import sys
+
 from pydantic import ValidationError
 
 from mdk.model.registry import upload_model

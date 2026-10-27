@@ -18,7 +18,7 @@ Custom Jobs.
 """
 
 import logging
-from typing import List, Dict, Optional, Any
+from typing import Any, Dict, List, Optional
 
 from google.cloud import aiplatform
 from google.cloud.aiplatform_v1.types import JobState

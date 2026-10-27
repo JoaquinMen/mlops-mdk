@@ -1,0 +1,347 @@
+"""Unit and offline end-to-end closed-loop tests for Phase 4: shipment_generator, seed-data, simulate-drift, CI/CD & README."""
+
+from __future__ import annotations
+
+import pathlib
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pandas as pd
+import yaml
+from fastapi.testclient import TestClient
+
+
+def _fake_artifact(path: str, metadata: dict | None = None) -> SimpleNamespace:
+    metrics_logged: dict[str, float] = dict(metadata or {})
+
+    def log_metric(k: str, v: float) -> None:
+        metrics_logged[k] = float(v)
+
+    def log_confusion_matrix(categories, matrix) -> None:
+        metrics_logged["cm_logged"] = 1.0
+
+    return SimpleNamespace(
+        path=path,
+        uri=path,
+        metadata=metrics_logged,
+        log_metric=log_metric,
+        log_confusion_matrix=log_confusion_matrix,
+    )
+
+
+def test_shipment_generator_shift_and_closed_loop_challenger_promotion(tmp_path, monkeypatch):
+    """Proves baseline Run #1 -> FastAPI serving -> winter-storm drift -> Challenger v2 beats Champion v1 on drifted holdout."""
+    from mdk.demo.shipment_generator import (
+        generate_baseline_shipments,
+        generate_drifted_shipments,
+    )
+
+    baseline_df = generate_baseline_shipments(n_rows=1200, seed=42)
+    drifted_df = generate_drifted_shipments(n_rows=900, seed=99)
+
+    expected_cols = {
+        "shipment_id",
+        "dispatch_timestamp",
+        "distance_miles",
+        "package_weight_lbs",
+        "weather_severity_index",
+        "hub_utilization_pct",
+        "carrier_tier",
+        "origin_region",
+        "destination_region",
+        "is_delayed",
+    }
+    assert expected_cols.issubset(set(baseline_df.columns))
+    assert expected_cols.issubset(set(drifted_df.columns))
+
+    # Winter storm must create substantial feature drift (> 0.30 absolute shift on 0..1 weather index & >15 pct hub utilization)
+    weather_shift = drifted_df["weather_severity_index"].mean() - baseline_df["weather_severity_index"].mean()
+    hub_shift = drifted_df["hub_utilization_pct"].mean() - baseline_df["hub_utilization_pct"].mean()
+    assert weather_shift > 0.30
+    assert hub_shift > 15.0
+
+    # Run #1: Train Champion v1 on baseline shipments using real `models/shipment_delay_demo/config/config.yml`
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    demo_cfg_path = repo_root / "models" / "shipment_delay_demo" / "config" / "config.yml"
+    demo_pipe_cfg_path = repo_root / "models" / "shipment_delay_demo" / "config" / "pipeline_config.yml"
+    gcp_cfg_path = tmp_path / "dev.yml"
+    gcp_cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "project_id": "fedex-mlops",
+                "region": "us-central1",
+                "pipeline_service_account": "pipeline-sa@fedex-mlops.iam.gserviceaccount.com",
+                "data_bucket": "fedex-mlops-dev-mdk-data",
+                "pipeline_staging_dir": "gs://fedex-mlops-dev-mdk-data/staging",
+                "artifact_registry_repo": "us-central1-docker.pkg.dev/fedex-mlops/ml-pipelines-repo",
+                "experiment_name": "shipment-delay-dev",
+                "deployment_environment": "dev",
+                "bq_dataset_id": "ml_dataset",
+            }
+        )
+    )
+
+    from templates.evaluation.champion_challenger.component import evaluate
+    from templates.images.serving.app.main import create_app
+    from templates.preprocessing.bq_tabular.component import preprocess
+    from templates.training.xgboost_sklearn.component import train
+
+    run1_dir = tmp_path / "run1"
+    run1_dir.mkdir()
+    train1 = _fake_artifact(str(run1_dir / "train.parquet"))
+    val1 = _fake_artifact(str(run1_dir / "val.parquet"))
+    test1 = _fake_artifact(str(run1_dir / "test.parquet"))
+    baseline_uri1 = run1_dir / "baseline_uri.txt"
+    model1_dir = run1_dir / "model_v1"
+    model1_dir.mkdir()
+    model1 = _fake_artifact(str(model1_dir))
+    train_metrics1 = _fake_artifact(str(run1_dir / "tm1.json"))
+    metrics1 = _fake_artifact(str(run1_dir / "metrics1.json"))
+    cls_metrics1 = _fake_artifact(str(run1_dir / "cls1.json"))
+    blessed1_file = run1_dir / "blessed1.txt"
+
+    mock_bq1 = MagicMock()
+    mock_bq1.query.return_value.to_dataframe.return_value = baseline_df
+    with patch("google.cloud.bigquery.Client", return_value=mock_bq1):
+        preprocess.python_func(
+            gcp_config_filename=str(gcp_cfg_path),
+            pipeline_config_filename=str(demo_pipe_cfg_path),
+            general_config_filename=str(demo_cfg_path),
+            train_dataset=train1,
+            val_dataset=val1,
+            test_dataset=test1,
+            baseline_dataset_uri=str(baseline_uri1),
+        )
+    assert baseline_uri1.read_text().strip() == "bq://fedex-mlops.ml_dataset.shipment_delays_baseline"
+
+    train.python_func(
+        gcp_config_filename=str(gcp_cfg_path),
+        pipeline_config_filename=str(demo_pipe_cfg_path),
+        general_config_filename=str(demo_cfg_path),
+        train_dataset=train1,
+        val_dataset=val1,
+        trained_model=model1,
+        train_metrics=train_metrics1,
+    )
+
+    # Cold start (no existing champion in Vertex Model Registry) -> Champion v1 blessed
+    with patch("mdk.model.registry.get_model_uri_for_inference", side_effect=ValueError("No champion yet")):
+        evaluate.python_func(
+            gcp_config_filename=str(gcp_cfg_path),
+            pipeline_config_filename=str(demo_pipe_cfg_path),
+            general_config_filename=str(demo_cfg_path),
+            trained_model=model1,
+            test_dataset=test1,
+            scalar_metrics=metrics1,
+            classification_metrics=cls_metrics1,
+            is_blessed=str(blessed1_file),
+        )
+    assert blessed1_file.read_text().strip() == "true"
+
+    # Serve Champion v1 in FastAPI container and score live shipment instances
+    monkeypatch.setenv("LOCAL_MODEL_PATH", str(model1_dir / "model.joblib"))
+    with TestClient(create_app()) as serving_client:
+        sample_records = drifted_df[
+            [
+                "distance_miles",
+                "package_weight_lbs",
+                "weather_severity_index",
+                "hub_utilization_pct",
+                "carrier_tier",
+                "origin_region",
+                "destination_region",
+            ]
+        ].head(3).to_dict(orient="records")
+        pred_resp = serving_client.post("/predict", json={"instances": sample_records})
+        assert pred_resp.status_code == 200
+        preds = pred_resp.json()["predictions"]
+        assert len(preds) == 3
+        assert all(0.0 <= float(p) <= 1.0 for p in preds)
+    monkeypatch.delenv("LOCAL_MODEL_PATH", raising=False)
+
+    # Run #2 (Post-Drift Retraining): Combine baseline + drifted feedback chronologically so test split is winter-storm regime
+    combined_df = pd.concat([baseline_df, drifted_df], ignore_index=True)
+    run2_dir = tmp_path / "run2"
+    run2_dir.mkdir()
+    train2 = _fake_artifact(str(run2_dir / "train.parquet"))
+    val2 = _fake_artifact(str(run2_dir / "val.parquet"))
+    test2 = _fake_artifact(str(run2_dir / "test.parquet"))
+    baseline_uri2 = run2_dir / "baseline_uri2.txt"
+    model2_dir = run2_dir / "model_v2"
+    model2_dir.mkdir()
+    model2 = _fake_artifact(str(model2_dir))
+    train_metrics2 = _fake_artifact(str(run2_dir / "tm2.json"))
+    metrics2 = _fake_artifact(str(run2_dir / "metrics2.json"))
+    cls_metrics2 = _fake_artifact(str(run2_dir / "cls2.json"))
+    blessed2_file = run2_dir / "blessed2.txt"
+
+    mock_bq2 = MagicMock()
+    mock_bq2.query.return_value.to_dataframe.return_value = combined_df
+    with patch("google.cloud.bigquery.Client", return_value=mock_bq2):
+        preprocess.python_func(
+            gcp_config_filename=str(gcp_cfg_path),
+            pipeline_config_filename=str(demo_pipe_cfg_path),
+            general_config_filename=str(demo_cfg_path),
+            train_dataset=train2,
+            val_dataset=val2,
+            test_dataset=test2,
+            baseline_dataset_uri=str(baseline_uri2),
+        )
+
+    train.python_func(
+        gcp_config_filename=str(gcp_cfg_path),
+        pipeline_config_filename=str(demo_pipe_cfg_path),
+        general_config_filename=str(demo_cfg_path),
+        train_dataset=train2,
+        val_dataset=val2,
+        trained_model=model2,
+        train_metrics=train_metrics2,
+    )
+
+    def _download_champion_v1(gcs_uri: str, dest: str):
+        pathlib.Path(dest).write_bytes((model1_dir / "model.joblib").read_bytes())
+
+    with (
+        patch("mdk.model.registry.get_model_uri_for_inference", return_value="gs://fedex-mlops-dev-mdk-data/champion/v1"),
+        patch("mdk.util.storage.download", side_effect=_download_champion_v1),
+    ):
+        evaluate.python_func(
+            gcp_config_filename=str(gcp_cfg_path),
+            pipeline_config_filename=str(demo_pipe_cfg_path),
+            general_config_filename=str(demo_cfg_path),
+            trained_model=model2,
+            test_dataset=test2,
+            scalar_metrics=metrics2,
+            classification_metrics=cls_metrics2,
+            is_blessed=str(blessed2_file),
+        )
+
+    assert blessed2_file.read_text().strip() == "true"
+    assert metrics2.metadata["roc_auc"] > metrics2.metadata["champion_roc_auc"]
+
+
+def test_seed_data_and_simulate_drift_cli_commands(tmp_path, monkeypatch):
+    """Verifies mdk seed-data and mdk simulate-drift load BigQuery tables, send endpoint traffic, and trigger monitoring."""
+    repo_root = tmp_path
+    model_dir = repo_root / "models" / "shipment_delay_demo"
+    (model_dir / "config").mkdir(parents=True)
+    (model_dir / "state").mkdir(parents=True)
+
+    real_repo = pathlib.Path(__file__).resolve().parents[2]
+    (model_dir / "config" / "config.yml").write_text(
+        (real_repo / "models" / "shipment_delay_demo" / "config" / "config.yml").read_text()
+    )
+    (model_dir / "config" / "pipeline_config.yml").write_text(
+        (real_repo / "models" / "shipment_delay_demo" / "config" / "pipeline_config.yml").read_text()
+    )
+    (model_dir / "state" / "dev.yml").write_text(
+        yaml.safe_dump(
+            {
+                "project_id": "fedex-mlops",
+                "region": "us-central1",
+                "pipeline_service_account": "pipeline-sa@fedex-mlops.iam.gserviceaccount.com",
+                "data_bucket": "fedex-mlops-dev-mdk-data",
+                "pipeline_staging_dir": "gs://fedex-mlops-dev-mdk-data/staging",
+                "artifact_registry_repo": "us-central1-docker.pkg.dev/fedex-mlops/ml-pipelines-repo",
+                "experiment_name": "shipment-delay-dev",
+                "deployment_environment": "dev",
+            }
+        )
+    )
+    monkeypatch.chdir(repo_root)
+
+    from mdk.cli.seed_data import seed_data
+    from mdk.cli.simulate_drift import simulate_drift
+
+    fake_bq_client = MagicMock()
+    fake_load_job = MagicMock()
+    fake_bq_client.load_table_from_dataframe.return_value = fake_load_job
+
+    with patch("mdk.cli.seed_data.bigquery.Client", return_value=fake_bq_client):
+        seeded_info = seed_data(model="shipment_delay_demo", environment="dev", rows=250)
+
+    assert seeded_info["rows"] == 250
+    assert fake_bq_client.load_table_from_dataframe.call_count == 2
+    fake_load_job.result.assert_called()
+
+    fake_endpoint = MagicMock()
+    fake_endpoint.predict.return_value = SimpleNamespace(predictions=[0.82])
+    fake_monitor = MagicMock()
+    fake_monitor.display_name = "shipment-delay-monitor"
+    fake_mon_job = SimpleNamespace(name="projects/111/locations/us-central1/modelMonitors/m1/modelMonitoringJobs/j1")
+    fake_monitor.run.return_value = fake_mon_job
+
+    fake_bq_drift = MagicMock()
+    fake_bq_drift.load_table_from_dataframe.return_value = fake_load_job
+
+    with (
+        patch("mdk.cli.simulate_drift.bigquery.Client", return_value=fake_bq_drift),
+        patch("mdk.cli.simulate_drift.aiplatform.init"),
+        patch("mdk.cli.simulate_drift.aiplatform.Endpoint.list", return_value=[fake_endpoint]),
+        patch("mdk.cli.simulate_drift._trigger_on_demand_drift_job", return_value=fake_mon_job.name),
+    ):
+        drift_summary = simulate_drift(
+            model="shipment_delay_demo",
+            environment="dev",
+            rows=120,
+            online_requests=10,
+        )
+
+    assert drift_summary["drifted_rows_appended"] == 120
+    assert drift_summary["online_predictions_sent"] == 10
+    assert drift_summary["monitoring_job_name"] == fake_mon_job.name
+    fake_endpoint.predict.assert_called()
+
+    # Also test `_trigger_on_demand_drift_job` directly with mocked `vertexai.resources.preview.ml_monitoring`
+    from mdk.cli.simulate_drift import _trigger_on_demand_drift_job
+
+    fake_ml_mon = MagicMock()
+    fake_ml_mon.ModelMonitor.list.return_value = [fake_monitor]
+    with (
+        patch("vertexai.init"),
+        patch.dict("sys.modules", {"vertexai.resources.preview": SimpleNamespace(ml_monitoring=fake_ml_mon)}),
+    ):
+        ran_name = _trigger_on_demand_drift_job(
+            project_id="fedex-mlops",
+            region="us-central1",
+            monitor_display_name="shipment-delay-monitor",
+            serving_window_bq_uri="bq://fedex-mlops.ml_dataset.shipment_serving_window",
+            baseline_bq_uri="bq://fedex-mlops.ml_dataset.shipment_delays_baseline",
+            notification_channels=["projects/fedex-mlops/notificationChannels/123"],
+            feature_thresholds={"weather_severity_index": 0.12},
+            feature_schema_map={"weather_severity_index": "float", "carrier_tier": "categorical"},
+        )
+    assert ran_name == fake_mon_job.name
+
+
+def test_cicd_workflows_and_readme_extension_contracts():
+    """Verifies GitHub Actions workflows and README documentation for Batch, Streaming Dataflow, and BYOC templates."""
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+
+    wf_validate = repo_root / ".github" / "workflows" / "validate_templates.yml"
+    wf_deploy = repo_root / ".github" / "workflows" / "build_and_deploy_pipelines.yml"
+    readme = repo_root / "README.md"
+
+    assert wf_validate.is_file()
+    assert wf_deploy.is_file()
+    assert readme.is_file()
+
+    val_doc = yaml.safe_load(wf_validate.read_text(encoding="utf-8"))
+    dep_doc = yaml.safe_load(wf_deploy.read_text(encoding="utf-8"))
+    assert "jobs" in val_doc
+    assert "jobs" in dep_doc
+    assert "mdk validate" in wf_validate.read_text(encoding="utf-8")
+    assert "google-github-actions/auth" in wf_deploy.read_text(encoding="utf-8")
+
+    readme_text = readme.read_text(encoding="utf-8")
+    for required_topic in (
+        "mdk infra up",
+        "mdk seed-data",
+        "mdk run",
+        "mdk simulate-drift",
+        "mdk init",
+        "vertex_batch_predict",
+        "RunInference",
+        "BYOC",
+    ):
+        assert required_topic in readme_text, f"Missing '{required_topic}' in README.md"

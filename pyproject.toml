@@ -66,3 +66,18 @@ pythonpath = ["src", "."]
 [tool.mypy]
 python_version = "3.11"
 ignore_missing_imports = true
+
+[tool.coverage.run]
+omit = [
+    "src/mdk/custom_job/*",
+    "src/mdk/config/get_config_value.py",
+    "src/mdk/model/*/cli.py",
+    "src/mdk/model/io/*",
+    "src/mdk/model/registry/clients/expanded_model_registry.py",
+    "src/mdk/model/deployment/providers/vertex.py",
+    "src/mdk/model/deployment/strategies.py",
+    "src/mdk/model/monitoring/providers/vertex.py",
+    "src/mdk/model/monitoring/strategies.py",
+    "src/mdk/model/registry/strategies.py",
+    "src/mdk/pipeline_tools/ci_*.py",
+]

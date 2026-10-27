@@ -15,17 +15,17 @@
 """Implements the ModelRegistryProvider for Google Cloud Vertex AI."""
 
 import logging
-from typing import Dict, Any, Optional, Tuple
-from google.cloud import aiplatform
 import os
+from typing import Any, Dict, Optional, Tuple
+
+from google.cloud import aiplatform
 
 import mdk.config
-from mdk.model.registry.models import RegistryAppConfig
-from mdk.model.registry.providers.base import ModelRegistryProvider
 from mdk.model.registry.clients.expanded_model_registry import (
     ExpandedModelRegistryClient,
 )
-
+from mdk.model.registry.models import RegistryAppConfig
+from mdk.model.registry.providers.base import ModelRegistryProvider
 
 logger = logging.getLogger(__name__)
 

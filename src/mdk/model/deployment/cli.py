@@ -16,8 +16,9 @@
 
 import argparse
 import logging
-import sys
 import os
+import sys
+
 from pydantic import ValidationError
 
 from mdk.model.deployment import deploy_model

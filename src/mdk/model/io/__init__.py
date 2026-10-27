@@ -15,6 +15,7 @@
 """Internal facade for the serialization module."""
 
 from typing import Any, Type
+
 from mdk.model.io.factory import SerializerFactory
 
 

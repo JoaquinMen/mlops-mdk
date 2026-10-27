@@ -15,8 +15,9 @@
 """Client for interacting with the expanded model registry."""
 
 import logging
+from typing import Any, Dict, Optional
+
 import requests
-from typing import Optional, Dict, Any
 
 from mdk.util.auth import generate_gcp_jwt
 

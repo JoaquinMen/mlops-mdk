@@ -14,15 +14,16 @@
 
 """Defines the Pydantic models used for configuration validation."""
 
-from typing import List, Dict, Optional, Union
 import logging
-from pydantic import BaseModel, model_validator, ConfigDict
+from typing import Dict, List, Optional, Union
+
+from google.cloud.aiplatform.metadata.experiment_resources import Experiment
+from google.cloud.aiplatform.metadata.experiment_run_resource import ExperimentRun
 
 # Import specific types from the SDK for accurate type hinting
 from google.cloud.aiplatform_v1.types.custom_job import Scheduling
 from google.cloud.aiplatform_v1.types.service_networking import PscInterfaceConfig
-from google.cloud.aiplatform.metadata.experiment_resources import Experiment
-from google.cloud.aiplatform.metadata.experiment_run_resource import ExperimentRun
+from pydantic import BaseModel, ConfigDict, model_validator
 
 logger = logging.getLogger(__name__)
 

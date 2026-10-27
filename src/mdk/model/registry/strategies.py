@@ -17,10 +17,9 @@ These are mostly used externally within the data scientist's code."""
 
 import logging
 from abc import ABC, abstractmethod
-from typing import Dict, Any, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from google.cloud import aiplatform
-
 
 logger = logging.getLogger(__name__)
 
@@ -97,16 +96,16 @@ class LatestModelStrategy(ModelRetrievalStrategy):
             models = aiplatform.Model.list(filter=f'display_name="{model_name}"')
             if not models:
                 raise ValueError(f"No model found with display name '{model_name}'")
-            
+
             parent_model = models[0]
             model_registry = aiplatform.models.ModelRegistry(model=parent_model.resource_name)
             versions = model_registry.list_versions()
             if not versions:
                 raise ValueError(f"No versions found for model '{model_name}'")
-                
+
             versions.sort(key=lambda v: v.version_create_time, reverse=True)
             latest_version = versions[0]
-            
+
             response_dict = {
                 "vertex_ai_model_resource_name": parent_model.resource_name,
                 "vertex_ai_model_version_id": latest_version.version_id
@@ -185,14 +184,14 @@ class PrimaryModelStrategy(ModelRetrievalStrategy):
             models = aiplatform.Model.list(filter=f'display_name="{model_name}"')
             if not models:
                 raise ValueError(f"No model found with display name '{model_name}'")
-            
+
             parent_model = models[0]
             model_registry = aiplatform.models.ModelRegistry(model=parent_model.resource_name)
             try:
                 default_version = model_registry.get_model(version="default")
             except Exception as e:
                 raise ValueError(f"No 'default' version found for model '{model_name}': {e}")
-                
+
             response_dict = {
                 "vertex_ai_model_resource_name": parent_model.resource_name,
                 "vertex_ai_model_version_id": default_version.version_id
@@ -271,16 +270,16 @@ class SemanticVersionModelStrategy(ModelRetrievalStrategy):
             models = aiplatform.Model.list(filter=f'display_name="{model_name}"')
             if not models:
                 raise ValueError(f"No model found with display name '{model_name}'")
-            
+
             parent_model = models[0]
             formatted_alias = f"v{model_inference_reference.replace('.', '-')}"
-            
+
             model_registry = aiplatform.models.ModelRegistry(model=parent_model.resource_name)
             try:
                 target_version = model_registry.get_model(version=formatted_alias)
             except Exception as e:
                 raise ValueError(f"No version found with alias '{formatted_alias}' for model '{model_name}': {e}")
-                
+
             response_dict = {
                 "vertex_ai_model_resource_name": parent_model.resource_name,
                 "vertex_ai_model_version_id": target_version.version_id

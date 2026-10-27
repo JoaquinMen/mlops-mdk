@@ -15,23 +15,23 @@
 """Defines the factory for all model registry providers."""
 
 import re
-from typing import Optional, Type
 from functools import lru_cache
+from typing import Optional, Type
 
 import mdk.config
+from mdk.model.registry.clients.expanded_model_registry import (
+    ExpandedModelRegistryClient,
+)
 from mdk.model.registry.models import RegistryAppConfig
 from mdk.model.registry.providers.base import ModelRegistryProvider
 from mdk.model.registry.strategies import (
-    ModelRetrievalStrategy,
+    AliasModelStrategy,
+    DirectVertexAIModelStrategy,
+    GCSUriStrategy,
     LatestModelStrategy,
+    ModelRetrievalStrategy,
     PrimaryModelStrategy,
     SemanticVersionModelStrategy,
-    GCSUriStrategy,
-    DirectVertexAIModelStrategy,
-    AliasModelStrategy,
-)
-from mdk.model.registry.clients.expanded_model_registry import (
-    ExpandedModelRegistryClient,
 )
 
 

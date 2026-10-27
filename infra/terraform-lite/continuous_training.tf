@@ -44,17 +44,6 @@ locals {
   }
 }
 
-resource "google_pubsub_topic_iam_member" "monitoring_and_vertex_publishers" {
-  for_each = {
-    monitoring_agent = "serviceAccount:${google_project_service_identity.monitoring_agent.email}"
-    aiplatform_agent = "serviceAccount:${google_project_service_identity.aiplatform_agent.email}"
-  }
-  project = var.project_id
-  topic   = google_pubsub_topic.ct_triggers.name
-  role    = "roles/pubsub.publisher"
-  member  = each.value
-}
-
 resource "google_monitoring_notification_channel" "retrain_alerts" {
   project      = var.project_id
   display_name = "MDK Model Monitoring v2 Drift Retraining (${var.environment})"
@@ -64,7 +53,39 @@ resource "google_monitoring_notification_channel" "retrain_alerts" {
     topic = google_pubsub_topic.ct_triggers.id
   }
 
-  depends_on = [google_pubsub_topic_iam_member.monitoring_and_vertex_publishers]
+  depends_on = [google_pubsub_topic.ct_triggers]
+}
+
+# Creating the first Pub/Sub NotificationChannel lazily provisions `gcp-sa-monitoring-notification`;
+# bind publisher permissions immediately after channel creation alongside Vertex AI service agents.
+resource "google_pubsub_topic_iam_member" "monitoring_and_vertex_publishers" {
+  for_each = {
+    monitoring_notification = local.ct_publisher_service_agents.monitoring_notification
+    monitoring_agent        = "serviceAccount:${google_project_service_identity.monitoring_agent.email}"
+    aiplatform_agent        = "serviceAccount:${google_project_service_identity.aiplatform_agent.email}"
+  }
+  project    = var.project_id
+  topic      = google_pubsub_topic.ct_triggers.name
+  role       = "roles/pubsub.publisher"
+  member     = each.value
+  depends_on = [google_monitoring_notification_channel.retrain_alerts]
+}
+
+# Grant Vertex AI service agent BigQuery + GCS read access so Model Monitoring v2 can scan baseline/serving tables.
+resource "google_project_iam_member" "aiplatform_agent_monitoring_data_roles" {
+  for_each = toset([
+    "roles/bigquery.dataViewer",
+    "roles/bigquery.jobUser",
+  ])
+  project = var.project_id
+  role    = each.value
+  member  = "serviceAccount:${google_project_service_identity.aiplatform_agent.email}"
+}
+
+resource "google_storage_bucket_iam_member" "aiplatform_agent_bucket_viewer" {
+  bucket = google_storage_bucket.data_bucket.name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${google_project_service_identity.aiplatform_agent.email}"
 }
 
 resource "google_service_account" "ct_runner_sa" {

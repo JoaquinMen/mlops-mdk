@@ -16,6 +16,7 @@
 
 from typing import Literal, Optional
 
+import yaml
 from pydantic import (
     BaseModel,
     Field,
@@ -24,7 +25,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-import yaml
 
 import mdk.config
 

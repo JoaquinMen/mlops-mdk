@@ -14,12 +14,12 @@
 
 """This subpackge contains utilities related to config files."""
 
-from mdk.config.shared_models import GCPConfig, ModelReferenceConfig
 from mdk.config._util import (
+    readAndMergeYAMLConfig,
     readCloudResourcesConfig,
     readYAMLConfig,
-    readAndMergeYAMLConfig,
 )
+from mdk.config.shared_models import GCPConfig, ModelReferenceConfig
 
 __all__ = [
     "readYAMLConfig",

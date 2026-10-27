@@ -15,10 +15,11 @@
 """Public facade for the MDK model module."""
 
 import logging
-from typing import Any, Type, Optional
+from typing import Any, Optional, Type
 
 # 1. Import the internal implementations under private names.
-from mdk.model.io import load as load_model, save as save_model
+from mdk.model.io import load as load_model
+from mdk.model.io import save as save_model
 
 # Configure a logger for the library.
 logger = logging.getLogger(__name__)

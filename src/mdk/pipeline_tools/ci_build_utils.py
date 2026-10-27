@@ -23,6 +23,7 @@ It reuses the core build logic from 'mdk.pipeline_tools.build_images'.
 import argparse
 import logging
 import sys
+
 from mdk.pipeline_tools.build_images import _dockerBuildImage, _getImageNamesWithDigest
 
 logger = logging.getLogger(__name__)

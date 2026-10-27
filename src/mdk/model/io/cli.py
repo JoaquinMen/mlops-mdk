@@ -16,8 +16,8 @@
 
 import argparse
 import logging
-import sys
 import os
+import sys
 
 # The CLI should use the same public facade as any other client.
 # We alias 'save' to avoid a name collision with the local function in this file.

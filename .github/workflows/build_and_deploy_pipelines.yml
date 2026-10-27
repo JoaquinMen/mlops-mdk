@@ -1,0 +1,63 @@
+name: Build & Deploy MDK Pipelines
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Model instance directory under models/"
+        required: true
+        default: "shipment_delay_demo"
+      environment:
+        description: "Target deployment environment"
+        required: true
+        default: "dev"
+        type: choice
+        options:
+          - dev
+          - stage
+          - prod
+  push:
+    branches: [main]
+    paths:
+      - "models/**"
+      - "templates/**"
+      - "src/mdk/**"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Cloud Build Images & Submit Vertex AI Pipeline
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || vars.GCP_WORKLOAD_IDENTITY_PROVIDER != ''
+    env:
+      TARGET_MODEL: ${{ inputs.model || 'shipment_delay_demo' }}
+      TARGET_ENV: ${{ inputs.environment || 'dev' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Install uv & dependencies
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync workspace
+        run: uv sync --all-groups --frozen
+
+      - name: Validate model before deployment
+        run: uv run mdk validate --model "${TARGET_MODEL}"
+
+      - name: Build containers via Cloud Build & submit Vertex AI Pipeline
+        run: uv run mdk run "${TARGET_MODEL}" --env "${TARGET_ENV}"

@@ -17,14 +17,14 @@
 import datetime
 import logging
 import time
-from typing import Tuple, Optional
+from typing import Optional, Tuple
 
 import vertexai
 from vertexai.resources.preview import ml_monitoring
-import mdk.util.auto_retraining
 
+import mdk.util.auto_retraining
+from mdk.model.monitoring.models import DriftThresholdsConfig, MonitoringAppConfig
 from mdk.model.monitoring.providers.base import MonitoringProvider
-from mdk.model.monitoring.models import MonitoringAppConfig, DriftThresholdsConfig
 from mdk.model.monitoring.strategies import FindOrCreateMonitorStrategy
 
 logger = logging.getLogger(__name__)
@@ -74,7 +74,7 @@ class VertexAIMonitoringProvider(MonitoringProvider):
         baseline_input = None
         if baseline_dataset_uri:
             baseline_input = self._build_monitoring_input(baseline_dataset_uri)
-            
+
         target_dataset_uri = self.config.monitoring.target_dataset_uri
         target_endpoint = self.config.monitoring.target_endpoint
 

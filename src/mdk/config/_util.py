@@ -16,6 +16,7 @@
 
 import copy
 import functools
+import os
 
 import google.cloud.storage
 import yaml
@@ -23,11 +24,11 @@ import yaml
 _CLOUD_RESOURCES_PATH = "cloud-infrastructure/gcp/cloud-resources.yaml"
 
 
-def readYAMLConfig(config_filename: str) -> dict:
+def readYAMLConfig(config_filename: str | os.PathLike[str]) -> dict:
     """Read a YAML config file.
 
     Args:
-        config_filename (str): Filename of YAML file to be read.
+        config_filename: Filename or path of YAML file to be read.
 
     Returns:
         dict: A dict containing the parsed contents of the YAML file.
@@ -37,7 +38,7 @@ def readYAMLConfig(config_filename: str) -> dict:
 
 
 def readAndMergeYAMLConfig(
-    config_filename: str,
+    config_filename: str | os.PathLike[str],
     environment: str | None = None,
 ) -> dict:
     """Read a YAML config file. If an env is specified, merges the environment

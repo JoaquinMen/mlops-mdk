@@ -15,6 +15,7 @@
 """Implements the serialization strategy for PyTorch models."""
 
 from typing import Any, Optional, Type
+
 from mdk.model.io.base import SerializerStrategy
 
 

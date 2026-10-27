@@ -1,3 +1,206 @@
-# Agnostic MLOps Framework (`fedex-mlops`)
+# Agnostic MLOps Template Framework on Vertex AI (`mdk-lightweight`)
 
-Model-agnostic MLOps & Continuous Training framework built on **MLOps Development Kit - Lightweight (`mdk-lightweight`)**.
+A client-extensible, model-agnostic MLOps framework built on Google Cloud's [MLOps Development Kit — Lightweight (`mdk-lightweight`)](https://github.com/GoogleCloudPlatform/mdk-lightweight).
+
+Data science and ML engineering teams onboard new models using **declarative YAML only (`models/<model_name>/`)**—zero code duplication—while composing reusable building blocks across **5 standardized slots** (`preprocess`, `train`, `evaluate`, `serve`, `monitor`) inside a **single canonical Kubeflow Pipeline** (`templates/pipelines/e2e_ct_pipeline/pipeline.py`).
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart TB
+    subgraph Repo["Unified MLOps Monorepo"]
+        Models["models/shipment_delay_demo/<br/>Config-Only YAML (Zero .py)"]
+        Catalog["templates/<br/>Composable Slot Catalog + 1 Canonical KFP Pipeline"]
+        SDK["src/mdk/<br/>MDK-Lightweight SDK & CLI"]
+        IaC["infra/terraform-lite/<br/>Single-Project Lite + CT Terraform"]
+    end
+
+    subgraph Build["Container & IR Build Plane"]
+        CB["Google Cloud Build<br/>(@sha256 Digest Pinning)"]
+        AR["Artifact Registry<br/>(Docker + KFP Repos)"]
+    end
+
+    subgraph Vertex["Vertex AI Execution & Governance Plane"]
+        BQ[("BigQuery<br/>ml_dataset")]
+        KFP["Vertex AI Pipelines<br/>(e2e_ct_pipeline + Cron Schedule)"]
+        Gate{"dsl.If(is_blessed == True)<br/>Champion vs Challenger Gate"}
+        VMR["Vertex AI Model Registry<br/>(champion / challenger Aliases)"]
+        EP["Vertex AI Online Endpoint<br/>(FastAPI tabular-serving)"]
+        MM["Vertex AI Model Monitoring v2<br/>(Feature Drift: JS Divergence & L-inf)"]
+    end
+
+    subgraph EventCT["Closed-Loop Event-Driven Continuous Training"]
+        Alert["Cloud Monitoring Notification Channel"]
+        PS["Pub/Sub Topic<br/>(mdk-ct-triggers)"]
+        CR["Cloud Run: ct-submission-service<br/>(OIDC Auth + Cooldown Guard)"]
+    end
+
+    Models --> SDK
+    Catalog --> SDK
+    IaC -->|"mdk infra up"| Vertex
+    IaC -->|"mdk infra up"| EventCT
+    SDK -->|"mdk run"| CB --> AR --> KFP
+    BQ --> KFP --> Gate
+    Gate -->|"Blessed"| VMR --> EP --> MM
+    MM -->|"Drift Breach"| Alert --> PS --> CR -->|"Submits Retraining PipelineJob"| KFP
+```
+
+### Core Architectural Invariants
+1. **Strictly One Canonical Kubeflow Pipeline**: `templates/pipelines/e2e_ct_pipeline/pipeline.py` dynamically loads whichever slot components are bound in `models/<model>/config/pipeline_config.yml`.
+2. **Zero Code Duplication (`models/<name>/`)**: Model instances contain **only YAML** (`config/pipeline_config.yml`, `config/config.yml`, and Terraform-populated `state/<env>.yml`). Compiled KFP v2 IR specs are isolated inside gitignored `models/<name>/.build/`.
+3. **Training-Serving Skew Immunity**: `xgboost_sklearn` fits a single `sklearn.pipeline.Pipeline([ColumnTransformer, XGBClassifier])` strictly on the chronological `train` split and serializes `model.joblib` for both evaluation and FastAPI online serving.
+4. **Single-Project MDK Lite Governance**: Uses native **Vertex AI Model Registry** version aliases (`champion`, `challenger`) via `AliasModelStrategy`—zero Cloud SQL Enterprise Model Registry overhead.
+5. **Dual-Trigger Continuous Training**:
+   - **Scheduled Cron**: Native Vertex AI `PipelineJobSchedule` (`training.cron_schedule`).
+   - **Drift Alert**: Vertex AI Model Monitoring v2 -> Cloud Monitoring Pub/Sub Notification Channel -> `mdk-ct-triggers` -> Authenticated Cloud Run `ct-submission-service` -> Automated Vertex AI `PipelineJob` (with `job_error` filtering and `COOLDOWN_MINUTES` loop deduplication).
+
+---
+
+## Repository Structure
+
+```text
+fedex-mlops/
+├── pyproject.toml                         # Root uv workspace & mdk CLI console script
+├── infra/terraform-lite/                  # Single-project MDK Lite + Continuous Training IaC
+├── services/ct_submission_service/        # Hardened Cloud Run Pub/Sub -> PipelineJob webhook
+├── src/mdk/                               # Extended MDK-Lightweight SDK, CLI & Drift Simulator
+├── templates/                             # Reusable Client Template Catalog
+│   ├── images/
+│   │   ├── standard/Dockerfile            # Shared KFP v2 Python component runtime
+│   │   └── serving/                       # FastAPI named-JSON prediction container
+│   ├── preprocessing/bq_tabular/          # Chronological BigQuery train/val/test splitter
+│   ├── training/xgboost_sklearn/          # Unified ColumnTransformer + XGBClassifier trainer
+│   ├── evaluation/champion_challenger/    # Champion vs Challenger ROC-AUC blessing gate
+│   ├── serving/vertex_online_endpoint/    # Vertex Model Registry champion upload & Endpoint deploy
+│   ├── monitoring/vertex_drift_monitor/   # Vertex Model Monitoring v2 + GCS retraining registration
+│   └── pipelines/e2e_ct_pipeline/         # Strictly ONE canonical 5-slot Kubeflow Pipeline
+└── models/
+    └── shipment_delay_demo/               # Config-only Logistics Shipment Delay demo model
+        └── config/
+            ├── pipeline_config.yml        # Slot bindings & container artifacts
+            └── config.yml                 # Features, hyperparameters, blessing & drift thresholds
+```
+
+---
+
+## 4-Command Turnkey GCP Demo (`shipment_delay_demo`)
+
+### Prerequisites
+- Python `3.11+` and [`uv`](https://docs.astral.sh/uv/)
+- Authenticated Google Cloud SDK (`gcloud auth login && gcloud auth application-default login`)
+- Terraform `>= 1.6` (or local Docker—`mdk infra` automatically falls back to `hashicorp/terraform:1.9.8`)
+
+```bash
+# Install workspace dependencies
+uv sync --all-groups
+
+# Inspect & validate config-only models + Slot I/O contracts offline
+uv run mdk list
+uv run mdk validate --model shipment_delay_demo
+```
+
+### Execute End-to-End Provisioning, Training, Serving & Drift Retraining
+
+```bash
+# 1. Provision APIs, Artifact Registries, GCS, BigQuery, IAM, Pub/Sub & Cloud Run CT Service
+#    Automatically populates models/shipment_delay_demo/state/dev.yml
+uv run mdk infra up --model shipment_delay_demo --env dev --project fedex-mlops --region us-central1
+
+# 2. Seed 6,000 normal-season baseline shipment records into BigQuery
+uv run mdk seed-data --model shipment_delay_demo --env dev --rows 6000
+
+# 3. Build containers via Cloud Build (@sha256 pinned), upload KFP spec, register cron schedule,
+#    and run Pipeline Run #1 (trains Champion v1, deploys Endpoint, configures Model Monitoring v2)
+uv run mdk run shipment_delay_demo --env dev --wait
+
+# 4. Inject winter-storm feature & regime drift, send live online predictions, and trigger
+#    Model Monitoring v2 -> Pub/Sub -> Cloud Run -> Automated Challenger v2 Retraining & Promotion!
+uv run mdk simulate-drift --model shipment_delay_demo --env dev --rows 500 --online-requests 100
+```
+
+> **Optional Local Docker Build**: Pass `--local-docker` to `mdk run` if you prefer building images on a local Docker daemon instead of Google Cloud Build.
+
+---
+
+## Onboarding a New Model (Zero Python Code)
+
+Scaffold a new config-only model instance in seconds:
+
+```bash
+uv run mdk init customs_clearance_eta
+uv run mdk validate --model customs_clearance_eta
+```
+
+This creates `models/customs_clearance_eta/config/{pipeline_config.yml,config.yml}` pointing to the shared `templates/` catalog without duplicating a single line of Python.
+
+---
+
+## Extending the Template Catalog: Plug-In Contracts
+
+Every module in `templates/<slot>/<template_name>/component.py` implements its slot's standardized KFP v2 signature (enforced offline by `mdk validate`), allowing clients to swap slots in `pipeline_config.yml` **without editing `e2e_ct_pipeline/pipeline.py`**.
+
+| Slot | Required Input Parameters | Required Output Artifacts |
+| :--- | :--- | :--- |
+| `preprocess` | `gcp_config_filename`, `pipeline_config_filename`, `general_config_filename` | `train_dataset: Output[Dataset]`, `val_dataset: Output[Dataset]`, `test_dataset: Output[Dataset]`, `baseline_dataset_uri: OutputPath(str)` |
+| `train` | `gcp_config_filename`, `pipeline_config_filename`, `general_config_filename`, `train_dataset: Input[Dataset]`, `val_dataset: Input[Dataset]` | `trained_model: Output[Model]`, `train_metrics: Output[Metrics]` |
+| `evaluate` | `gcp_config_filename`, `pipeline_config_filename`, `general_config_filename`, `trained_model: Input[Model]`, `test_dataset: Input[Dataset]` | `scalar_metrics: Output[Metrics]`, `classification_metrics: Output[ClassificationMetrics]`, `is_blessed: OutputPath(bool)` |
+| `serve` | `gcp_config_filename`, `pipeline_config_filename`, `general_config_filename`, `pipeline_job_name: str`, `trained_model: Input[Model]`, `scalar_metrics: Input[Metrics]` | `registered_model: Output[Model]`, `serving_target: Output[Artifact]` |
+| `monitor` | `gcp_config_filename`, `pipeline_config_filename`, `general_config_filename`, `serving_target: Input[Artifact]`, `baseline_dataset_uri: str` | `monitoring_job: Output[Artifact]`, `monitoring_schedule: Output[Artifact]` |
+
+### 1. Plugging in Batch Models (`templates/serving/vertex_batch_predict/`)
+To serve nightly or event-driven **Batch Predictions** instead of an online endpoint:
+1. Create `templates/serving/vertex_batch_predict/component.py` with the `serve` slot signature above.
+2. Upload the blessed Challenger to Vertex AI Model Registry (`champion` alias), run `model.batch_predict(..., destination_uri_prefix="bq://<project>.<dataset>.batch_predictions")`, and set `serving_target.uri = "bq://<project>.<dataset>.batch_predictions"`.
+3. `templates/monitoring/vertex_drift_monitor/component.py` **automatically detects `bq://` URIs** on `serving_target.uri` and switches Model Monitoring v2 from Endpoint monitoring to BigQuery table monitoring with zero pipeline changes:
+
+```yaml
+# models/nightly_freight_batch/config/pipeline_config.yml
+components:
+  serve:
+    function: serve
+    module_path: templates/serving/vertex_batch_predict/component.py
+    image_artifact: standard:latest
+```
+
+### 2. Plugging in Streaming Models (`Dataflow RunInference`)
+To deploy real-time **Apache Beam / Google Cloud Dataflow (`RunInference`)** streaming pipelines reading from Pub/Sub and writing scored events to BigQuery:
+1. Create `templates/serving/dataflow_streaming_runinference/component.py` implementing the `serve` slot signature.
+2. Inside `serve`, upload the blessed `champion` model to Vertex AI Model Registry, launch or drain/update a **Dataflow Flex Template** running Apache Beam's `RunInference` transform (loading `model.joblib` from the `champion` model's `artifact_uri`), and set `serving_target.uri = "bq://<project>.<dataset>.streaming_predictions_sink"`.
+3. Because `serving_target.uri` points to the BigQuery streaming sink (`bq://...`), `vertex_drift_monitor` monitors streaming feature drift continuously on a rolling window (`window: "1h"`):
+
+```yaml
+# models/live_hub_telemetry_stream/config/pipeline_config.yml
+components:
+  preprocess:
+    function: preprocess
+    module_path: templates/preprocessing/dataflow_windowed_features/component.py
+    image_artifact: standard:latest
+  serve:
+    function: serve
+    module_path: templates/serving/dataflow_streaming_runinference/component.py
+    image_artifact: standard:latest
+```
+
+### 3. Plugging in Custom Containers / BYOC Distributed Training (`Vertex AI CustomJob`)
+For GPU/multi-node PyTorch, JAX, or proprietary **Bring-Your-Own-Container (BYOC)** trainers:
+1. Add your custom trainer Dockerfile under `templates/images/<custom_trainer>/Dockerfile` and register it under `images:` in `pipeline_config.yml`.
+2. Create `templates/training/byoc_vertex_custom_job/component.py` implementing the `train` slot signature (`general_config_filename`, `train_data`, `val_data`, `trained_model`), launching `aiplatform.CustomContainerTrainingJob` with GPU machine specs (`a2-highgpu-1g`) and writing the resulting model URI to `trained_model.uri`.
+
+```yaml
+# models/parcel_damage_vision/config/pipeline_config.yml
+images:
+  standard:
+    artifact: standard:latest
+    build_config_dir: templates/images/standard
+  pytorch_gpu:
+    artifact: pytorch-gpu-trainer:latest
+    build_config_dir: templates/images/pytorch_gpu
+
+components:
+  train:
+    function: train
+    module_path: templates/training/byoc_vertex_custom_job/component.py
+    image_artifact: standard:latest
+```

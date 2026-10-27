@@ -18,8 +18,8 @@ import logging
 from abc import ABC, abstractmethod
 from typing import Optional
 
-from vertexai.resources.preview import ml_monitoring
 from google.api_core import exceptions
+from vertexai.resources.preview import ml_monitoring
 
 import mdk.config
 from mdk.model.monitoring.models import MonitoringAppConfig

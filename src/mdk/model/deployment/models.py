@@ -14,10 +14,12 @@
 
 """Pydantic models for the model.deployment module."""
 
-import mdk.config
 from typing import Dict, Optional
-from pydantic import BaseModel, Field, model_validator, conint
+
 import yaml
+from pydantic import BaseModel, Field, conint, model_validator
+
+import mdk.config
 
 
 class DeploymentConfig(BaseModel):

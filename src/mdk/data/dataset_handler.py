@@ -14,8 +14,9 @@
 
 """This module provides the DatasetHandler class."""
 
-import mdk.util.storage
 import logging
+
+import mdk.util.storage
 
 logger = logging.getLogger(__name__)
 

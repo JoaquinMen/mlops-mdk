@@ -1,0 +1,52 @@
+name: Validate Templates & Models
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Lint, Test & Validate Slot Contracts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Sync dependencies
+        run: uv sync --all-groups --frozen
+
+      - name: Run Ruff static analysis
+        run: uv run ruff check src templates services tests
+
+      - name: Run Mypy type checks
+        run: uv run mypy src/mdk/util/framework.py src/mdk/cli/validate.py services/ct_submission_service/main.py
+
+      - name: Validate config-only models & compile KFP v2 IR specs
+        run: |
+          uv run mdk list
+          uv run mdk validate
+
+      - name: Run unit & closed-loop Continuous Training tests (>80% coverage)
+        env:
+          CI: "true"
+        run: >
+          uv run pytest
+          --cov=mdk
+          --cov=templates
+          --cov=services
+          --cov-fail-under=80
+          --cov-report=term-missing
+          -W ignore::FutureWarning
