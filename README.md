@@ -135,6 +135,8 @@ uv run mdk validate --model customs_clearance_eta
 
 This creates `models/customs_clearance_eta/config/{pipeline_config.yml,config.yml}` pointing to the shared `templates/` catalog without duplicating a single line of Python.
 
+> **Step-by-Step Client Demo Walkthrough (Random Forest)**: See [`README_RANDOM_FOREST_DEMO.md`](./README_RANDOM_FOREST_DEMO.md) for a complete, copy-pasteable guide showing how to plug in a new `RandomForestClassifier` model (`shipment_delay_rf`)—or run a head-to-head Challenger bake-off against XGBoost—while keeping the single KFP pipeline, online serving container, drift monitoring, and Cloud Run Continuous Training loop 100% unchanged.
+
 ---
 
 ## Extending the Template Catalog: Plug-In Contracts
