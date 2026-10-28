@@ -47,3 +47,8 @@ output "ct_submission_service_uri" {
   description = "Authenticated Cloud Run Continuous Training submission service URL."
   value       = google_cloud_run_v2_service.ct_submission_service.uri
 }
+
+output "github_workload_identity_provider" {
+  description = "Workload Identity Federation provider resource name for GitHub Actions OIDC."
+  value       = google_iam_workload_identity_pool_provider.github_provider.name
+}

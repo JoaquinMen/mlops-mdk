@@ -128,7 +128,21 @@ uv run python scripts/predict_endpoint.py
 uv run python scripts/simulate_drift.py --model shipment_delay_demo --env dev --rows 500 --online-requests 100
 ```
 
-> **Optional Local Docker Build**: Pass `--local-docker` to `mdk run` if you prefer building images on a local Docker daemon instead of Google Cloud Build.
+> **Optional Flags for `mdk run`**:
+> - `--skip-image-build`: Skips rebuilding Docker containers and resolves the existing `@sha256` digests directly from Artifact Registry (triggers a fresh Vertex AI Retrain & Challenge run in ~5 seconds).
+> - `--local-docker`: Builds images on a local Docker daemon instead of Google Cloud Build.
+
+### One-Click "Retrain & Challenge Champion" via GitHub Actions
+
+In addition to **Scheduled Cron (`PipelineJobSchedule`)** and **Automated Drift Alerts (`Model Monitoring v2 -> Pub/Sub -> Cloud Run`)**, you can trigger an on-demand **Retrain & Challenge** run directly from the GitHub UI using [`.github/workflows/retrain_and_challenge.yml`](./.github/workflows/retrain_and_challenge.yml):
+
+1. Open the repository on GitHub and navigate to **Actions** -> **Retrain & Challenge Champion Model**.
+2. Click **Run workflow** and select:
+   - **Model**: `shipment_delay_demo` (or any onboarded model under `models/`, such as `shipment_delay_rf`)
+   - **Environment**: `dev` | `stage` | `prod`
+   - **Rebuild Images**: `false` *(default — reuses existing Artifact Registry `@sha256` images and submits the Vertex AI `PipelineJob` in ~15 seconds)* or `true` *(rebuilds images via Cloud Build first)*
+   - **Wait for Completion**: `false` *(default — finishes immediately and prints a clickable Vertex AI Console link in the GitHub Actions Step Summary)* or `true`
+3. Click the green **Run workflow** button. GitHub Actions authenticates to Google Cloud via keyless **Workload Identity Federation (OIDC)** (`github-actions-dev-pool`), validates the model contract, compiles the KFP v2 spec, and launches the Challenger pipeline against the reigning `@champion`.
 
 ---
 

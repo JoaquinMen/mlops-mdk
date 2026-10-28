@@ -55,3 +55,9 @@ variable "ct_ingress" {
   type        = string
   default     = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
 }
+
+variable "github_repository" {
+  description = "GitHub repository (owner/repo) trusted to trigger Vertex AI Retraining Pipelines via Workload Identity Federation."
+  type        = string
+  default     = "JoaquinMen/mlops-mdk"
+}

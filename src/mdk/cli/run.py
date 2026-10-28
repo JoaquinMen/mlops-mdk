@@ -30,10 +30,13 @@ def run(
     local: bool = False,
     lite: bool = True,
     local_docker: bool = False,
+    skip_image_build: bool = False,
     wait: bool = False,
     **_kwargs,
 ) -> str:
     """Executes the full MDK build -> compile -> submit lifecycle for a model or pipeline."""
+    import pathlib
+
     import mdk.config
     import mdk.pipeline_tools.build_images
     import mdk.pipeline_tools.compile_pipeline
@@ -53,16 +56,26 @@ def run(
             f"'artifact_registry_repo' is missing in {gcp_config_path}. Run 'mdk infra up' first."
         )
 
-    _banner(
-        f"Building images for '{model_dir.name}' ({'local-docker' if (local or local_docker) else 'Cloud Build'})"
-    )
-    image_digests = mdk.pipeline_tools.build_images.build_model_images(
-        model_dir=model_dir,
-        ar_repo=ar_repo,
-        project_id=gcp_config.project_id,
-        local_docker=local_docker,
-        is_local_run=local,
-    )
+    if skip_image_build and not local:
+        _banner(
+            f"Resolving existing Artifact Registry @sha256 images for '{model_dir.name}'"
+        )
+        image_digests = mdk.pipeline_tools.build_images.resolve_existing_model_images(
+            model_dir=model_dir,
+            ar_repo=ar_repo,
+            project_id=gcp_config.project_id,
+        )
+    else:
+        _banner(
+            f"Building images for '{model_dir.name}' ({'local-docker' if (local or local_docker) else 'Cloud Build'})"
+        )
+        image_digests = mdk.pipeline_tools.build_images.build_model_images(
+            model_dir=model_dir,
+            ar_repo=ar_repo,
+            project_id=gcp_config.project_id,
+            local_docker=local_docker,
+            is_local_run=local,
+        )
     for img in image_digests:
         logger.info("  Image digest: %s", img)
 
@@ -78,7 +91,7 @@ def run(
     _banner(
         f"{'Running locally' if local else 'Submitting to Vertex AI Pipelines'}: {resolved_pipeline}"
     )
-    return mdk.pipeline_tools.execute_pipeline.execute_model_pipeline(
+    job_resource_name = mdk.pipeline_tools.execute_pipeline.execute_model_pipeline(
         model_dir=model_dir,
         pipeline_name=resolved_pipeline,
         environment=environment,
@@ -86,6 +99,33 @@ def run(
         is_lite=lite,
         wait=wait,
     )
+
+    step_summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if step_summary_path and not local:
+        job_id = job_resource_name.rsplit("/", maxsplit=1)[-1]
+        console_url = (
+            f"https://console.cloud.google.com/vertex-ai/locations/{gcp_config.region}"
+            f"/pipelines/runs/{job_id}?project={gcp_config.project_id}"
+        )
+        registry_url = (
+            f"https://console.cloud.google.com/vertex-ai/models?project={gcp_config.project_id}"
+        )
+        summary_md = (
+            f"### 🚀 Vertex AI Retrain & Challenge Pipeline Submitted\n\n"
+            f"| Property | Value |\n"
+            f"| :--- | :--- |\n"
+            f"| **Model** | `{model_dir.name}` |\n"
+            f"| **Pipeline** | `{resolved_pipeline}` |\n"
+            f"| **Environment** | `{environment}` |\n"
+            f"| **GCP Project / Region** | `{gcp_config.project_id}` / `{gcp_config.region}` |\n"
+            f"| **Image Mode** | `{'Reused Artifact Registry @sha256 digests' if skip_image_build else 'Built via Cloud Build'}` |\n"
+            f"| **PipelineJob Resource** | `{job_resource_name}` |\n"
+            f"| **Vertex AI Pipelines Console** | [Open Live Pipeline Run Graph]({console_url}) |\n"
+            f"| **Vertex AI Model Registry** | [Open Champion/Challenger Registry]({registry_url}) |\n"
+        )
+        pathlib.Path(step_summary_path).open("a", encoding="utf-8").write(summary_md)
+
+    return job_resource_name
 
 
 def _banner(msg: str) -> None:

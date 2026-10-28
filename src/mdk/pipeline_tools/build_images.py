@@ -81,6 +81,48 @@ def build_and_push_image(
     return _getImageNamesWithDigest([image_uri])[0]
 
 
+def resolve_existing_model_images(
+    model_dir: pathlib.Path,
+    ar_repo: str,
+    project_id: str,
+    image_name: str | None = None,
+) -> list[str]:
+    """Resolves existing Artifact Registry `@sha256` image digests without rebuilding containers."""
+    paths = mdk.util.framework.ModelPaths(model_dir=model_dir)
+    pipeline_config = mdk.config.readYAMLConfig(paths.get_pipeline_config())
+    build_dir_lookup = _get_all_configured_images(pipeline_config, image_name)
+
+    digests: list[str] = []
+    for artifact in build_dir_lookup:
+        image_url = f"{ar_repo}/{artifact}"
+        describe_cmd = [
+            "gcloud",
+            "artifacts",
+            "docker",
+            "images",
+            "describe",
+            image_url,
+            f"--project={project_id}",
+            "--format=value(image_summary.fully_qualified_digest)",
+            "--quiet",
+        ]
+        desc_proc = subprocess.run(
+            describe_cmd,
+            capture_output=True,
+            text=True,
+            env=_gcloud_env(),
+            check=False,
+        )
+        if desc_proc.returncode != 0 or not desc_proc.stdout.strip():
+            raise RuntimeError(
+                f"Failed to resolve existing Artifact Registry @sha256 digest for '{image_url}': {desc_proc.stderr}"
+            )
+        digest_uri = desc_proc.stdout.strip()
+        logger.info("Resolved existing digest: %s", digest_uri)
+        digests.append(digest_uri)
+    return digests
+
+
 def build_model_images(
     model_dir: pathlib.Path,
     ar_repo: str,

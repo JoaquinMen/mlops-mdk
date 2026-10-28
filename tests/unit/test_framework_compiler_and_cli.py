@@ -410,10 +410,15 @@ def test_mdk_cli_init_list_validate_and_run_flow(tmp_path, monkeypatch):
         patch("google.cloud.aiplatform.PipelineJob", return_value=fake_job),
     ):
         rc = main(["mdk", "run", "demo_model", "--env", "dev"])
+        step_summary = tmp_path / "github_step_summary.md"
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(step_summary))
+        rc_skip = main(["mdk", "run", "demo_model", "--env", "dev", "--skip-image-build"])
 
     assert rc == 0
-    fake_job.create_schedule.assert_called_once()
-    fake_job.submit.assert_called_once()
+    assert rc_skip == 0
+    assert "Vertex AI Retrain & Challenge Pipeline Submitted" in step_summary.read_text(encoding="utf-8")
+    fake_job.create_schedule.assert_called()
+    assert fake_job.submit.call_count == 2
 
 
 def test_security_path_traversal_and_local_docker_builder(tmp_path, monkeypatch):

@@ -352,18 +352,26 @@ def test_cicd_workflows_and_readme_extension_contracts():
 
     wf_validate = repo_root / ".github" / "workflows" / "validate_templates.yml"
     wf_deploy = repo_root / ".github" / "workflows" / "build_and_deploy_pipelines.yml"
+    wf_retrain = repo_root / ".github" / "workflows" / "retrain_and_challenge.yml"
     readme = repo_root / "README.md"
 
     assert wf_validate.is_file()
     assert wf_deploy.is_file()
+    assert wf_retrain.is_file()
     assert readme.is_file()
 
     val_doc = yaml.safe_load(wf_validate.read_text(encoding="utf-8"))
     dep_doc = yaml.safe_load(wf_deploy.read_text(encoding="utf-8"))
+    ret_doc = yaml.safe_load(wf_retrain.read_text(encoding="utf-8"))
     assert "jobs" in val_doc
     assert "jobs" in dep_doc
+    assert "jobs" in ret_doc
     assert "mdk validate" in wf_validate.read_text(encoding="utf-8")
     assert "google-github-actions/auth" in wf_deploy.read_text(encoding="utf-8")
+    retrain_text = wf_retrain.read_text(encoding="utf-8")
+    assert "workflow_dispatch" in retrain_text
+    assert "--skip-image-build" in retrain_text
+    assert "mdk run" in retrain_text
 
     readme_text = readme.read_text(encoding="utf-8")
     for required_topic in (

@@ -1,0 +1,80 @@
+name: Retrain & Challenge Champion Model
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Model folder under models/ (e.g. shipment_delay_demo, shipment_delay_rf)"
+        required: true
+        default: "shipment_delay_demo"
+        type: string
+      environment:
+        description: "Target GCP deployment environment"
+        required: true
+        default: "dev"
+        type: choice
+        options:
+          - dev
+          - stage
+          - prod
+      rebuild_images:
+        description: "Rebuild Docker containers via Cloud Build first (false = fast retrain using existing @sha256 images)"
+        required: false
+        default: false
+        type: boolean
+      wait_for_completion:
+        description: "Wait in GitHub Actions until the Vertex AI PipelineJob completes"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  retrain_and_challenge:
+    name: "Retrain & Challenge Champion (${{ inputs.model }} / ${{ inputs.environment }})"
+    runs-on: ubuntu-latest
+    env:
+      TARGET_MODEL: ${{ inputs.model }}
+      TARGET_ENV: ${{ inputs.environment }}
+      REBUILD_IMAGES: ${{ inputs.rebuild_images }}
+      WAIT_FOR_COMPLETION: ${{ inputs.wait_for_completion }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER || 'projects/721087920797/locations/global/workloadIdentityPools/github-actions-dev-pool/providers/github-oidc' }}
+          service_account: ${{ vars.GCP_DEPLOYER_SERVICE_ACCOUNT || 'mdk-pipeline-dev-sa@fedex-mlops.iam.gserviceaccount.com' }}
+
+      - name: Set up Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Sync workspace dependencies
+        run: uv sync --all-groups --frozen
+
+      - name: Validate model YAML & Slot I/O contracts
+        run: uv run mdk validate --model "${TARGET_MODEL}"
+
+      - name: Trigger Vertex AI Retrain & Challenge Pipeline
+        run: |
+          EXTRA_FLAGS=()
+          if [ "${REBUILD_IMAGES}" != "true" ]; then
+            EXTRA_FLAGS+=("--skip-image-build")
+          fi
+          if [ "${WAIT_FOR_COMPLETION}" = "true" ]; then
+            EXTRA_FLAGS+=("--wait")
+          fi
+          uv run mdk run "${TARGET_MODEL}" --env "${TARGET_ENV}" "${EXTRA_FLAGS[@]}"

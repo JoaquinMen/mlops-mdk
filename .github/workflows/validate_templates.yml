@@ -29,10 +29,10 @@ jobs:
         run: uv sync --all-groups --frozen
 
       - name: Run Ruff static analysis
-        run: uv run ruff check src templates services tests
+        run: uv run ruff check src templates services scripts tests
 
       - name: Run Mypy type checks
-        run: uv run mypy src/mdk/util/framework.py src/mdk/cli/validate.py services/ct_submission_service/main.py
+        run: uv run mypy src/mdk/util/framework.py src/mdk/cli/validate.py services/ct_submission_service/main.py scripts
 
       - name: Validate config-only models & compile KFP v2 IR specs
         run: |
@@ -47,6 +47,7 @@ jobs:
           --cov=mdk
           --cov=templates
           --cov=services
+          --cov=scripts
           --cov-fail-under=80
           --cov-report=term-missing
           -W ignore::FutureWarning

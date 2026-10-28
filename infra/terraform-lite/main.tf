@@ -75,12 +75,62 @@ resource "google_project_iam_member" "pipeline_sa_project_roles" {
     "roles/bigquery.dataEditor",
     "roles/bigquery.jobUser",
     "roles/artifactregistry.reader",
+    "roles/artifactregistry.writer",
+    "roles/cloudbuild.builds.editor",
     "roles/iam.serviceAccountUser",
     "roles/logging.logWriter",
+    "roles/serviceusage.serviceUsageConsumer",
   ])
   project = var.project_id
   role    = each.value
   member  = "serviceAccount:${google_service_account.pipeline_sa.email}"
+}
+
+data "google_client_openid_userinfo" "current" {}
+
+resource "google_project_iam_member" "deployer_wif_admin" {
+  project = var.project_id
+  role    = "roles/iam.workloadIdentityPoolAdmin"
+  member  = can(regex("gserviceaccount\\.com$", data.google_client_openid_userinfo.current.email)) ? "serviceAccount:${data.google_client_openid_userinfo.current.email}" : "user:${data.google_client_openid_userinfo.current.email}"
+}
+
+resource "google_iam_workload_identity_pool" "github_pool" {
+  project                   = var.project_id
+  workload_identity_pool_id = "github-actions-${var.environment}-pool"
+  display_name              = "GitHub Actions OIDC Pool (${var.environment})"
+  description               = "Keyless Workload Identity Federation pool for GitHub Actions MLOps triggers"
+
+  depends_on = [
+    google_project_service.apis,
+    google_project_iam_member.deployer_wif_admin,
+  ]
+}
+
+resource "google_iam_workload_identity_pool_provider" "github_provider" {
+  project                            = var.project_id
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github_pool.workload_identity_pool_id
+  workload_identity_pool_provider_id = "github-oidc"
+  display_name                       = "GitHub Actions OIDC Provider"
+  attribute_condition                = "assertion.repository == '${var.github_repository}'"
+  attribute_mapping = {
+    "google.subject"             = "assertion.sub"
+    "attribute.actor"            = "assertion.actor"
+    "attribute.repository"       = "assertion.repository"
+    "attribute.repository_owner" = "assertion.repository_owner"
+  }
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+resource "google_project_iam_member" "github_wif_impersonation" {
+  for_each = toset([
+    "roles/iam.workloadIdentityUser",
+    "roles/iam.serviceAccountTokenCreator",
+  ])
+  project = var.project_id
+  role    = each.value
+  member  = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github_pool.name}/attribute.repository/${var.github_repository}"
 }
 
 resource "google_storage_bucket_iam_member" "pipeline_sa_bucket_admin" {

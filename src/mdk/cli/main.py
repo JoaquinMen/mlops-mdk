@@ -137,6 +137,12 @@ def parseCommandLine(argv: list[str]) -> argparse.Namespace:
         help="Enable MDK Lite Mode (native Vertex AI Model Registry without Cloud SQL).",
     )
     parser_run.add_argument(
+        "--skip-image-build",
+        action="store_true",
+        default=False,
+        help="Skip building Docker images and resolve existing @sha256 digests from Artifact Registry.",
+    )
+    parser_run.add_argument(
         "--wait",
         action="store_true",
         default=False,
