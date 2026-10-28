@@ -24,5 +24,5 @@ Build a client-extensible, model-agnostic MLOps monorepo on Google Cloud powered
 5. **Dual-Trigger Closed-Loop Continuous Training (CT)**:
    - **Scheduled Cron Trigger**: Native Vertex AI `PipelineJobSchedule`.
    - **Data Drift Trigger**: Vertex AI Model Monitoring v2 -> Cloud Monitoring Notification Channel -> Pub/Sub (`mdk-ct-triggers`) -> Cloud Run `ct-submission-service` (with `job_error` filtering and cooldown protection) -> automated Vertex AI Retraining `PipelineJob`.
-6. **Logistics Shipment Delay Showcase Demo**:
-   - Synthetic BigQuery dataset (`mdk seed-data`) and zero-lag winter-storm drift injector (`mdk simulate-drift`).
+6. **Logistics Shipment Delay Showcase Demo (`scripts/`)**:
+   - Standalone demo simulation utilities (`scripts/shipment_generator.py`, `scripts/seed_data.py`, `scripts/predict_endpoint.py`, and `scripts/simulate_drift.py`), keeping `src/mdk/` 100% domain-agnostic.

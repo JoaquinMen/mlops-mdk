@@ -31,49 +31,48 @@ from typing import Any
 
 from google.cloud import aiplatform
 
-
 # Synthetic shipment scenarios for client demonstration
 SCENARIOS: dict[str, dict[str, Any]] = {
     "normal": {
-        "description": "Standard ground shipment under normal operating conditions",
+        "description": "Regional ground route under normal operating conditions (Low Delay Risk)",
         "instance": {
-            "distance_miles": 280.0,
+            "distance_miles": 320.0,
             "package_weight_lbs": 8.5,
-            "weather_severity_index": 0.08,
-            "hub_utilization_pct": 0.62,
-            "carrier_tier": "PRIORITY",
-            "origin_region": "WEST",
-            "destination_region": "MIDWEST",
+            "weather_severity_index": 0.12,
+            "hub_utilization_pct": 58.0,
+            "carrier_tier": "TIER_2_REGIONAL",
+            "origin_region": "SOUTH",
+            "destination_region": "WEST",
         },
     },
     "storm": {
-        "description": "Cross-country shipment affected by severe winter storm & hub congestion",
+        "description": "Northeast/Midwest linehaul during severe winter storm & hub gridlock (High Delay Risk)",
         "instance": {
-            "distance_miles": 1850.0,
+            "distance_miles": 680.0,
             "package_weight_lbs": 42.0,
-            "weather_severity_index": 0.88,
-            "hub_utilization_pct": 0.94,
-            "carrier_tier": "STANDARD",
+            "weather_severity_index": 0.89,
+            "hub_utilization_pct": 94.5,
+            "carrier_tier": "TIER_1_DEDICATED",
             "origin_region": "MIDWEST",
             "destination_region": "NORTHEAST",
         },
     },
-    "express": {
-        "description": "Urgent air express lightweight parcel",
+    "spot_longhaul": {
+        "description": "Cross-country spot carrier shipment under moderate hub load",
         "instance": {
-            "distance_miles": 650.0,
-            "package_weight_lbs": 2.1,
-            "weather_severity_index": 0.12,
-            "hub_utilization_pct": 0.45,
-            "carrier_tier": "EXPRESS",
-            "origin_region": "SOUTH",
-            "destination_region": "WEST",
+            "distance_miles": 1850.0,
+            "package_weight_lbs": 35.0,
+            "weather_severity_index": 0.45,
+            "hub_utilization_pct": 78.0,
+            "carrier_tier": "TIER_3_SPOT",
+            "origin_region": "WEST",
+            "destination_region": "SOUTH",
         },
     },
 }
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Demo script: Send live online predictions to Vertex AI endpoint."
     )
@@ -99,11 +98,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--scenario",
-        choices=["all", "normal", "storm", "express"],
+        choices=["all", "normal", "storm", "spot_longhaul"],
         default="all",
-        help="Demo scenario to run: 'all', 'normal', 'storm', or 'express' (default: all)",
+        help="Demo scenario to run: 'all', 'normal', 'storm', or 'spot_longhaul' (default: all)",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def get_endpoint(
@@ -127,8 +126,8 @@ def get_endpoint(
     return endpoints[0]
 
 
-def main() -> None:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
 
     print("=" * 70)
     print(" 🚀  Vertex AI Online Prediction Demo")
@@ -145,7 +144,7 @@ def main() -> None:
         endpoint_id=args.endpoint_id,
     )
 
-    print(f" ✓ Connected successfully!")
+    print(" ✓ Connected successfully!")
     print(f"   Resource URI: {endpoint.resource_name}")
 
     # Inspect deployed model replicas and traffic
@@ -194,7 +193,7 @@ def main() -> None:
             status_icon = "✅"
             status_label = "ON TIME / LOW RISK"
 
-        print(f"\n  Inference Result:")
+        print("\n  Inference Result:")
         print(f"   • Prediction (Delay Probability): {prob_delay:.4f} ({pct_delay:.1f}%)")
         print(f"   • Operational Status:             {status_icon}  {status_label}")
         print(f"   • Roundtrip Latency:              {elapsed_ms:.1f} ms")
@@ -203,7 +202,8 @@ def main() -> None:
     print("\n" + "=" * 70)
     print(" ✅  Endpoint is online, healthy, and serving predictions correctly.")
     print("=" * 70 + "\n")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

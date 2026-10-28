@@ -35,18 +35,6 @@ def _dispatch_infra(**kwargs):
     return infra.infra(**kwargs)
 
 
-def _dispatch_seed_data(**kwargs):
-    from mdk.cli import seed_data
-
-    return seed_data.seed_data(**kwargs)
-
-
-def _dispatch_simulate_drift(**kwargs):
-    from mdk.cli import simulate_drift
-
-    return simulate_drift.simulate_drift(**kwargs)
-
-
 def main(argv: list[str] | None = None) -> int:
     """Entrypoint invoked by the `mdk` console script."""
     logging.basicConfig(format="%(message)s", level=logging.INFO)
@@ -198,66 +186,6 @@ def parseCommandLine(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         default=True,
         help="Pass -auto-approve to Terraform.",
-    )
-
-    # 6. mdk seed-data
-    parser_seed = subparsers.add_parser(
-        "seed-data",
-        help="Generate synthetic baseline Logistics Shipment Delay tables in BigQuery.",
-    )
-    parser_seed.set_defaults(func=_dispatch_seed_data)
-    parser_seed.add_argument(
-        "--model",
-        "-m",
-        default="shipment_delay_demo",
-        help="Model instance name.",
-    )
-    parser_seed.add_argument(
-        "--environment",
-        "--env",
-        "-e",
-        dest="environment",
-        default="dev",
-        help="Target environment name.",
-    )
-    parser_seed.add_argument(
-        "--rows",
-        type=int,
-        default=6000,
-        help="Number of baseline shipment records to seed.",
-    )
-
-    # 7. mdk simulate-drift
-    parser_drift = subparsers.add_parser(
-        "simulate-drift",
-        help="Inject winter-storm feature drift, send live endpoint traffic, and trigger Model Monitoring v2.",
-    )
-    parser_drift.set_defaults(func=_dispatch_simulate_drift)
-    parser_drift.add_argument(
-        "--model",
-        "-m",
-        default="shipment_delay_demo",
-        help="Model instance name.",
-    )
-    parser_drift.add_argument(
-        "--environment",
-        "--env",
-        "-e",
-        dest="environment",
-        default="dev",
-        help="Target environment name.",
-    )
-    parser_drift.add_argument(
-        "--rows",
-        type=int,
-        default=500,
-        help="Number of drifted winter-storm records to inject.",
-    )
-    parser_drift.add_argument(
-        "--online-requests",
-        type=int,
-        default=100,
-        help="Number of live Vertex AI Endpoint prediction requests to send.",
     )
 
     return parser.parse_args(argv[1:])

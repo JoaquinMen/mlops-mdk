@@ -65,7 +65,12 @@ fedex-mlops/
 ├── pyproject.toml                         # Root uv workspace & mdk CLI console script
 ├── infra/terraform-lite/                  # Single-project MDK Lite + Continuous Training IaC
 ├── services/ct_submission_service/        # Hardened Cloud Run Pub/Sub -> PipelineJob webhook
-├── src/mdk/                               # Extended MDK-Lightweight SDK, CLI & Drift Simulator
+├── src/mdk/                               # Agnostic MDK-Lightweight SDK & CLI (init/list/validate/infra/run)
+├── scripts/                               # Interactive Client Demo Utilities
+│   ├── shipment_generator.py              # Baseline & winter-storm synthetic shipment generator
+│   ├── seed_data.py                       # Seeds baseline BigQuery training & feature tables
+│   ├── predict_endpoint.py                # Sends live online predictions to the Vertex AI Endpoint
+│   └── simulate_drift.py                  # Injects winter-storm drift & triggers Model Monitoring v2
 ├── templates/                             # Reusable Client Template Catalog
 │   ├── images/
 │   │   ├── standard/Dockerfile            # Shared KFP v2 Python component runtime
@@ -85,7 +90,7 @@ fedex-mlops/
 
 ---
 
-## 4-Command Turnkey GCP Demo (`shipment_delay_demo`)
+## Turnkey GCP Demo (`shipment_delay_demo`)
 
 ### Prerequisites
 - Python `3.11+` and [`uv`](https://docs.astral.sh/uv/)
@@ -109,15 +114,18 @@ uv run mdk validate --model shipment_delay_demo
 uv run mdk infra up --model shipment_delay_demo --env dev --project fedex-mlops --region us-central1
 
 # 2. Seed 6,000 normal-season baseline shipment records into BigQuery
-uv run mdk seed-data --model shipment_delay_demo --env dev --rows 6000
+uv run python scripts/seed_data.py --model shipment_delay_demo --env dev --rows 6000
 
 # 3. Build containers via Cloud Build (@sha256 pinned), upload KFP spec, register cron schedule,
 #    and run Pipeline Run #1 (trains Champion v1, deploys Endpoint, configures Model Monitoring v2)
 uv run mdk run shipment_delay_demo --env dev --wait
 
-# 4. Inject winter-storm feature & regime drift, send live online predictions, and trigger
+# 4. Send live synthetic prediction requests to verify the online Vertex AI Endpoint
+uv run python scripts/predict_endpoint.py
+
+# 5. Inject winter-storm feature & regime drift, send live online predictions, and trigger
 #    Model Monitoring v2 -> Pub/Sub -> Cloud Run -> Automated Challenger v2 Retraining & Promotion!
-uv run mdk simulate-drift --model shipment_delay_demo --env dev --rows 500 --online-requests 100
+uv run python scripts/simulate_drift.py --model shipment_delay_demo --env dev --rows 500 --online-requests 100
 ```
 
 > **Optional Local Docker Build**: Pass `--local-docker` to `mdk run` if you prefer building images on a local Docker daemon instead of Google Cloud Build.

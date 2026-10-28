@@ -387,11 +387,14 @@ Expected output:
 
 ```bash
 # (Optional if BigQuery baseline tables are not already seeded)
-uv run mdk seed-data --model shipment_delay_rf --env dev --rows 6000
+uv run python scripts/seed_data.py --model shipment_delay_rf --env dev --rows 6000
 
 # Build updated `standard` image via Cloud Build (@sha256 pinned), upload KFP spec,
 # create weekly PipelineJobSchedule cron, and run initial training -> serving -> monitoring setup
 uv run mdk run shipment_delay_rf --env dev --wait
+
+# Verify live online predictions against the newly deployed Random Forest endpoint
+uv run python scripts/predict_endpoint.py --endpoint-name shipment-delay-rf-endpoint
 ```
 
 What happens automatically during this single command:
@@ -409,7 +412,7 @@ What happens automatically during this single command:
 Inject winter-storm drift against the newly deployed Random Forest endpoint and monitor:
 
 ```bash
-uv run mdk simulate-drift --model shipment_delay_rf --env dev --rows 500 --online-requests 100
+uv run python scripts/simulate_drift.py --model shipment_delay_rf --env dev --rows 500 --online-requests 100
 ```
 
 Without changing a single line of infrastructure or webhook code:

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 # Copyright 2026 Google LLC.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -12,23 +13,35 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""`mdk seed-data` CLI command for seeding baseline Logistics Shipment Delay tables in BigQuery."""
+"""Demo script: Seed synthetic baseline Logistics Shipment Delay tables in BigQuery.
+
+Usage:
+    uv run python scripts/seed_data.py --model shipment_delay_demo --env dev --rows 6000
+"""
 
 from __future__ import annotations
 
+import argparse
 import logging
+import pathlib
+import sys
 from typing import Any
 
-from google.cloud import bigquery
+# Ensure repository root is importable when executed as `python scripts/seed_data.py`
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-import mdk.config
-from mdk.data.db import validate_bq_table_identifier
-from mdk.demo.shipment_generator import (
+from google.cloud import bigquery  # noqa: E402
+
+import mdk.config  # noqa: E402
+from mdk.data.db import validate_bq_table_identifier  # noqa: E402
+from mdk.util.framework import ModelPaths, get_repo_root  # noqa: E402
+from scripts.shipment_generator import (  # noqa: E402
     CATEGORICAL_FEATURES,
     NUMERIC_FEATURES,
     generate_baseline_shipments,
 )
-from mdk.util.framework import ModelPaths, get_repo_root
 
 logger = logging.getLogger(__name__)
 
@@ -91,3 +104,51 @@ def seed_data(
         "train_table": train_table,
         "baseline_table": baseline_table,
     }
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Generate synthetic baseline Logistics Shipment Delay tables in BigQuery."
+    )
+    parser.add_argument(
+        "--model",
+        "-m",
+        default="shipment_delay_demo",
+        help="Model instance name under models/ (default: shipment_delay_demo).",
+    )
+    parser.add_argument(
+        "--environment",
+        "--env",
+        "-e",
+        dest="environment",
+        default="dev",
+        help="Target environment name (default: dev).",
+    )
+    parser.add_argument(
+        "--rows",
+        type=int,
+        default=6000,
+        help="Number of baseline shipment records to seed (default: 6000).",
+    )
+    parser.add_argument(
+        "--bq-dataset-id",
+        default="ml_dataset",
+        help="Target BigQuery dataset ID (default: ml_dataset).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
+    args = parse_args(argv)
+    seed_data(
+        model=args.model,
+        environment=args.environment,
+        rows=args.rows,
+        bq_dataset_id=args.bq_dataset_id,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

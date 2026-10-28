@@ -31,7 +31,7 @@ def _fake_artifact(path: str, metadata: dict | None = None) -> SimpleNamespace:
 
 def test_shipment_generator_shift_and_closed_loop_challenger_promotion(tmp_path, monkeypatch):
     """Proves baseline Run #1 -> FastAPI serving -> winter-storm drift -> Challenger v2 beats Champion v1 on drifted holdout."""
-    from mdk.demo.shipment_generator import (
+    from scripts.shipment_generator import (
         generate_baseline_shipments,
         generate_drifted_shipments,
     )
@@ -250,18 +250,22 @@ def test_seed_data_and_simulate_drift_cli_commands(tmp_path, monkeypatch):
     )
     monkeypatch.chdir(repo_root)
 
-    from mdk.cli.seed_data import seed_data
-    from mdk.cli.simulate_drift import simulate_drift
+    from scripts.seed_data import main as seed_main
+    from scripts.seed_data import seed_data
+    from scripts.simulate_drift import _trigger_on_demand_drift_job, simulate_drift
+    from scripts.simulate_drift import main as drift_main
 
     fake_bq_client = MagicMock()
     fake_load_job = MagicMock()
     fake_bq_client.load_table_from_dataframe.return_value = fake_load_job
 
-    with patch("mdk.cli.seed_data.bigquery.Client", return_value=fake_bq_client):
+    with patch("scripts.seed_data.bigquery.Client", return_value=fake_bq_client):
         seeded_info = seed_data(model="shipment_delay_demo", environment="dev", rows=250)
+        rc_seed = seed_main(["--model", "shipment_delay_demo", "--env", "dev", "--rows", "100"])
 
     assert seeded_info["rows"] == 250
-    assert fake_bq_client.load_table_from_dataframe.call_count == 2
+    assert rc_seed == 0
+    assert fake_bq_client.load_table_from_dataframe.call_count == 4
     fake_load_job.result.assert_called()
 
     fake_endpoint = MagicMock()
@@ -275,10 +279,10 @@ def test_seed_data_and_simulate_drift_cli_commands(tmp_path, monkeypatch):
     fake_bq_drift.load_table_from_dataframe.return_value = fake_load_job
 
     with (
-        patch("mdk.cli.simulate_drift.bigquery.Client", return_value=fake_bq_drift),
-        patch("mdk.cli.simulate_drift.aiplatform.init"),
-        patch("mdk.cli.simulate_drift.aiplatform.Endpoint.list", return_value=[fake_endpoint]),
-        patch("mdk.cli.simulate_drift._trigger_on_demand_drift_job", return_value=fake_mon_job.name),
+        patch("scripts.simulate_drift.bigquery.Client", return_value=fake_bq_drift),
+        patch("scripts.simulate_drift.aiplatform.init"),
+        patch("scripts.simulate_drift.aiplatform.Endpoint.list", return_value=[fake_endpoint]),
+        patch("scripts.simulate_drift._trigger_on_demand_drift_job", return_value=fake_mon_job.name),
     ):
         drift_summary = simulate_drift(
             model="shipment_delay_demo",
@@ -286,15 +290,17 @@ def test_seed_data_and_simulate_drift_cli_commands(tmp_path, monkeypatch):
             rows=120,
             online_requests=10,
         )
+        rc_drift = drift_main(
+            ["--model", "shipment_delay_demo", "--env", "dev", "--rows", "50", "--online-requests", "5"]
+        )
 
     assert drift_summary["drifted_rows_appended"] == 120
     assert drift_summary["online_predictions_sent"] == 10
     assert drift_summary["monitoring_job_name"] == fake_mon_job.name
+    assert rc_drift == 0
     fake_endpoint.predict.assert_called()
 
     # Also test `_trigger_on_demand_drift_job` directly with mocked `vertexai.resources.preview.ml_monitoring`
-    from mdk.cli.simulate_drift import _trigger_on_demand_drift_job
-
     fake_ml_mon = MagicMock()
     fake_ml_mon.ModelMonitor.list.return_value = [fake_monitor]
     with (
@@ -312,6 +318,32 @@ def test_seed_data_and_simulate_drift_cli_commands(tmp_path, monkeypatch):
             feature_thresholds={"weather_severity_index": 0.12},
         )
     assert ran_name == fake_mon_job.name
+
+
+    # Also test `scripts/predict_endpoint.py`
+    from scripts.predict_endpoint import main as predict_main
+
+    fake_deployed_model = SimpleNamespace(
+        id="dm-123",
+        model="projects/111/locations/us-central1/models/shipment-delay-predictor",
+        model_version_id="3",
+    )
+    fake_ep_demo = MagicMock()
+    fake_ep_demo.resource_name = "projects/111/locations/us-central1/endpoints/3327822024801255424"
+    fake_ep_demo.list_models.return_value = [fake_deployed_model]
+    fake_ep_demo.traffic_split = {"dm-123": 100}
+    fake_ep_demo.predict.side_effect = [
+        SimpleNamespace(predictions=[0.11], deployed_model_id="dm-123"),
+        SimpleNamespace(predictions=[0.88], deployed_model_id="dm-123"),
+        SimpleNamespace(predictions=[0.42], deployed_model_id="dm-123"),
+    ]
+    with (
+        patch("scripts.predict_endpoint.aiplatform.init"),
+        patch("scripts.predict_endpoint.aiplatform.Endpoint.list", return_value=[fake_ep_demo]),
+    ):
+        rc_pred = predict_main(["--project", "fedex-mlops", "--region", "us-central1", "--scenario", "all"])
+    assert rc_pred == 0
+    assert fake_ep_demo.predict.call_count == 3
 
 
 def test_cicd_workflows_and_readme_extension_contracts():
@@ -336,9 +368,10 @@ def test_cicd_workflows_and_readme_extension_contracts():
     readme_text = readme.read_text(encoding="utf-8")
     for required_topic in (
         "mdk infra up",
-        "mdk seed-data",
+        "scripts/seed_data.py",
         "mdk run",
-        "mdk simulate-drift",
+        "scripts/predict_endpoint.py",
+        "scripts/simulate_drift.py",
         "mdk init",
         "vertex_batch_predict",
         "RunInference",

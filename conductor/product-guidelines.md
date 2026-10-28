@@ -1,8 +1,8 @@
 # Product & Developer Experience Guidelines
 
 ## CLI & Developer UX Principles
-1. **Turnkey 4-Command Demo**:
-   - `mdk infra up` -> `mdk seed-data` -> `mdk run` -> `mdk simulate-drift`.
+1. **Clean Separation of Core Framework (`mdk`) vs. Demo Utilities (`scripts/`)**:
+   - Production MLOps CLI (`mdk infra up`, `mdk validate`, `mdk run`, `mdk init`, `mdk list`) vs. Demo Simulation Harness (`scripts/seed_data.py`, `scripts/predict_endpoint.py`, `scripts/simulate_drift.py`).
    - Every CLI command must print clear, structured banners, actionable error messages, and exact underlying commands for full transparency.
 2. **Zero Template Pollution**:
    - Running `mdk validate`, `mdk list`, or `mdk run` must never write generated `.yml` files into `templates/`. All compiled KFP component and pipeline specs belong exclusively under `models/<model_name>/.build/`.

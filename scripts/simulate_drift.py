@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 # Copyright 2026 Google LLC.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -12,23 +13,35 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""`mdk simulate-drift` CLI command for injecting winter-storm drift and triggering Model Monitoring v2."""
+"""Demo script: Inject winter-storm drift, send live endpoint traffic, and trigger Model Monitoring v2.
+
+Usage:
+    uv run python scripts/simulate_drift.py --model shipment_delay_demo --env dev --rows 500 --online-requests 100
+"""
 
 from __future__ import annotations
 
+import argparse
 import logging
+import pathlib
+import sys
 from typing import Any
 
-from google.cloud import aiplatform, bigquery
+# Ensure repository root is importable when executed as `python scripts/simulate_drift.py`
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-import mdk.config
-from mdk.data.db import validate_bq_table_identifier
-from mdk.demo.shipment_generator import (
+from google.cloud import aiplatform, bigquery  # noqa: E402
+
+import mdk.config  # noqa: E402
+from mdk.data.db import validate_bq_table_identifier  # noqa: E402
+from mdk.util.framework import ModelPaths, get_repo_root  # noqa: E402
+from scripts.shipment_generator import (  # noqa: E402
     CATEGORICAL_FEATURES,
     NUMERIC_FEATURES,
     generate_drifted_shipments,
 )
-from mdk.util.framework import ModelPaths, get_repo_root
 
 logger = logging.getLogger(__name__)
 
@@ -202,3 +215,58 @@ def simulate_drift(
         "online_predictions_sent": sent_count,
         "monitoring_job_name": job_name,
     }
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Inject winter-storm feature drift, send live endpoint traffic, and trigger Model Monitoring v2."
+    )
+    parser.add_argument(
+        "--model",
+        "-m",
+        default="shipment_delay_demo",
+        help="Model instance name under models/ (default: shipment_delay_demo).",
+    )
+    parser.add_argument(
+        "--environment",
+        "--env",
+        "-e",
+        dest="environment",
+        default="dev",
+        help="Target environment name (default: dev).",
+    )
+    parser.add_argument(
+        "--rows",
+        type=int,
+        default=500,
+        help="Number of drifted winter-storm records to inject (default: 500).",
+    )
+    parser.add_argument(
+        "--online-requests",
+        type=int,
+        default=100,
+        help="Number of live Vertex AI Endpoint prediction requests to send (default: 100).",
+    )
+    parser.add_argument(
+        "--bq-dataset-id",
+        default="ml_dataset",
+        help="Target BigQuery dataset ID (default: ml_dataset).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
+    args = parse_args(argv)
+    simulate_drift(
+        model=args.model,
+        environment=args.environment,
+        rows=args.rows,
+        online_requests=args.online_requests,
+        bq_dataset_id=args.bq_dataset_id,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
