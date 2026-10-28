@@ -37,12 +37,12 @@
 - [x] Task: Conductor - User Manual Verification 'Phase 4: Logistics Shipment Delay Data/Drift Generators, GitOps CI/CD & Documentation' (Automated Phase Checkpoint Passed; Live GCP HITL Gate deferred to Phase 5)
 
 ## Phase 5: Live GCP Provisioning & End-to-End Continuous Training Drift Verification
-- [~] Task: Execute 4-Command Turnkey GCP Demo & Closed-Loop Drift Verification on Project `fedex-mlops`
-    - [ ] Obtain explicit user authorization before enabling GCP APIs, applying IAM bindings, and deploying Terraform resources (`gcloud` safety protocol)
-    - [ ] Run `mdk infra up --model shipment_delay_demo --env dev --project fedex-mlops --region us-central1` and verify `models/shipment_delay_demo/state/dev.yml` + `cloud-resources.yaml`
-    - [ ] Run `mdk seed-data --model shipment_delay_demo --env dev` and `mdk run shipment_delay_demo --env dev`, verifying Cloud Build images, `PipelineJobSchedule` cron, `champion` v1 registration, and live HTTP 200 prediction on `shipment-delay-endpoint`
-    - [ ] Run `mdk simulate-drift --model shipment_delay_demo --env dev` and verify Model Monitoring v2 -> Pub/Sub -> Cloud Run `ct-submission-service` -> automated Retraining `PipelineJob` Run #2 -> `champion` v2 promotion
-- [ ] Task: Conductor - User Manual Verification 'Phase 5: Live GCP Provisioning & End-to-End Continuous Training Drift Verification' (Protocol in workflow.md)
+- [x] Task: Execute 4-Command Turnkey GCP Demo & Closed-Loop Drift Verification on Project `fedex-mlops`
+    - [x] Obtain explicit user authorization before enabling GCP APIs, applying IAM bindings, and deploying Terraform resources (`gcloud` safety protocol)
+    - [x] Run `mdk infra up --model shipment_delay_demo --env dev --project fedex-mlops --region us-central1` and verify `models/shipment_delay_demo/state/dev.yml` + `cloud-resources.yaml`
+    - [x] Run `mdk seed-data --model shipment_delay_demo --env dev` and `mdk run shipment_delay_demo --env dev`, verifying Cloud Build images, `PipelineJobSchedule` cron, `champion` registration, and live HTTP 200 prediction on `shipment-delay-endpoint`
+    - [x] Run `mdk simulate-drift --model shipment_delay_demo --env dev` and verify Model Monitoring v2 -> Cloud Monitoring AlertPolicy -> Pub/Sub -> Cloud Run `ct-submission-service` -> automated Retraining `PipelineJob` (`mdk-e2e-continuous-training-pipeline-20261027233501`) -> `champion` v3 promotion (`ROC-AUC 0.93653` vs stale Champion `0.38567`)
+- [x] Task: Conductor - User Manual Verification 'Phase 5: Live GCP Provisioning & End-to-End Continuous Training Drift Verification' (Verified end-to-end on live GCP project `fedex-mlops`)
 
 ---
 

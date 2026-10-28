@@ -60,7 +60,11 @@ def _resolve_project_id(explicit_project: str | None) -> str:
 def build_terraform_command(tf_dir: pathlib.Path, args: list[str]) -> list[str]:
     """Builds a `shell=False` command array using local `terraform` or Docker `hashicorp/terraform` fallback."""
     resolved_tf_dir = tf_dir.resolve()
-    tf_bin = shutil.which("terraform")
+    search_path = os.environ.get("PATH", "")
+    local_bin = str(pathlib.Path.home() / ".local" / "bin")
+    if local_bin not in search_path.split(os.pathsep):
+        search_path = f"{search_path}{os.pathsep}{local_bin}" if search_path else local_bin
+    tf_bin = shutil.which("terraform", path=search_path)
     if tf_bin:
         return [tf_bin, f"-chdir={resolved_tf_dir}", *args]
 
@@ -98,11 +102,32 @@ def build_terraform_command(tf_dir: pathlib.Path, args: list[str]) -> list[str]:
     return cmd
 
 
+def _terraform_env() -> dict[str, str]:
+    """Prepares Terraform environment variables, injecting fresh gcloud OAuth token when available."""
+    env = os.environ.copy()
+    if "GOOGLE_OAUTH_ACCESS_TOKEN" not in env:
+        gcloud_bin = shutil.which("gcloud")
+        if gcloud_bin:
+            tok_proc = subprocess.run(
+                [gcloud_bin, "auth", "print-access-token", "--quiet"],
+                check=False,
+                shell=False,
+                capture_output=True,
+                text=True,
+            )
+            token = (tok_proc.stdout or "").strip()
+            if tok_proc.returncode == 0 and token:
+                env.pop("GOOGLE_APPLICATION_CREDENTIALS", None)
+                env["GOOGLE_OAUTH_ACCESS_TOKEN"] = token
+    return env
+
+
 def _run_tf(tf_dir: pathlib.Path, args: list[str], capture_json: bool = False) -> str:
     cmd = build_terraform_command(tf_dir=tf_dir, args=args)
     logger.info("Executing Terraform: %s", " ".join(cmd))
     result = subprocess.run(
         cmd,
+        env=_terraform_env(),
         check=False,
         shell=False,
         capture_output=capture_json,
@@ -160,7 +185,7 @@ def infra(
     ar_docker_repo = f"{region}-docker.pkg.dev/{project_id}/ml-pipelines-repo"
     ct_image_uri = f"{ar_docker_repo}/ct-submission-service:latest"
     ct_dockerfile = repo_root / "services" / "ct_submission_service" / "Dockerfile"
-    build_and_push_image(
+    ct_digest_uri = build_and_push_image(
         image_uri=ct_image_uri,
         dockerfile_path=ct_dockerfile,
         context_dir=repo_root,
@@ -176,7 +201,7 @@ def infra(
             "-input=false",
             *approve_flags,
             *base_vars,
-            f"-var=ct_service_image={ct_image_uri}",
+            f"-var=ct_service_image={ct_digest_uri}",
         ],
     )
 
@@ -202,7 +227,7 @@ def infra(
         "deployment_environment": environment,
         "retrain_notification_channel": _out("retrain_notification_channel"),
     }
-    validated = GCPConfig(**state_dict)
+    validated = GCPConfig.model_validate(state_dict)
 
     paths = ModelPaths(repo_root / "models" / model)
     state_path = paths.state_dir / f"{environment}.yml"

@@ -82,11 +82,12 @@ def test_storage_local_and_gcs_upload_download(tmp_path):
     fake_bucket = MagicMock()
     fake_bucket.blob.return_value = fake_blob
     fake_client = MagicMock()
-    fake_client.get_bucket.return_value = fake_bucket
+    fake_client.bucket.return_value = fake_bucket
 
     with patch("mdk.util.storage.google.cloud.storage.Client", return_value=fake_client):
         mdk_storage.upload(str(src_file), "gs://my-bucket/folder/obj.txt")
         mdk_storage.download("gs://my-bucket/folder/obj.txt", str(local_dl))
 
+    fake_client.get_bucket.assert_not_called()
     fake_blob.upload_from_filename.assert_called_once_with(str(src_file))
     fake_blob.download_to_filename.assert_called_once_with(str(local_dl))

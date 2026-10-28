@@ -42,6 +42,7 @@ class PubSubMessage(BaseModel):
     publish_time: str | None = None
     attributes: dict[str, str] | None = None
     orderingKey: str | None = None
+    ordering_key: str | None = None
 
 
 class PubSubEnvelope(BaseModel):
@@ -52,6 +53,7 @@ class PubSubEnvelope(BaseModel):
     message: PubSubMessage
     subscription: str | None = Field(default=None, max_length=512)
     deliveryAttempt: int | None = Field(default=None, ge=1, le=1000)
+    delivery_attempt: int | None = Field(default=None, ge=1, le=1000)
 
 
 def _sanitize_label(raw: str) -> str:
@@ -59,22 +61,70 @@ def _sanitize_label(raw: str) -> str:
     return (cleaned or "unknown")[:63]
 
 
+def _find_monitor_id_in_obj(obj: Any, depth: int = 0) -> str | None:
+    if depth > 5:
+        return None
+    if isinstance(obj, str):
+        match = _MONITOR_ID_PATTERN.search(obj)
+        if match:
+            return match.group(1)
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            found = _find_monitor_id_in_obj(v, depth + 1)
+            if found:
+                return found
+    elif isinstance(obj, list):
+        for item in obj[:20]:
+            found = _find_monitor_id_in_obj(item, depth + 1)
+            if found:
+                return found
+    return None
+
+
 def extract_monitor_id(payload: dict[str, Any]) -> str:
-    """Extracts and validates `<MONITOR_ID>` from Vertex AI Model Monitoring v2 or Cloud Monitoring JSON."""
-    for field_name in ("model_monitoring_job_name", "model_monitor_name"):
+    """Extracts and validates `<MONITOR_ID>` from Vertex AI Model Monitoring v2, Cloud Logging, or Cloud Monitoring JSON."""
+    for field_name in (
+        "model_monitoring_job_name",
+        "modelMonitoringJobName",
+        "modelMonitoringJob",
+        "model_monitor_name",
+        "modelMonitorName",
+        "name",
+    ):
         raw_val = payload.get(field_name)
         if isinstance(raw_val, str):
             match = _MONITOR_ID_PATTERN.search(raw_val)
             if match:
                 return match.group(1)
 
+    json_payload = payload.get("jsonPayload")
+    if isinstance(json_payload, dict):
+        for jp_field in ("modelMonitoringJob", "model_monitoring_job_name", "modelMonitorName"):
+            jp_val = json_payload.get(jp_field)
+            if isinstance(jp_val, str):
+                match = _MONITOR_ID_PATTERN.search(jp_val)
+                if match:
+                    return match.group(1)
+
+    resource_labels = payload.get("resource", {}).get("labels", {})
+    if isinstance(resource_labels, dict):
+        for lbl_key in ("model_monitor_id", "monitor_id"):
+            candidate = resource_labels.get(lbl_key)
+            if isinstance(candidate, str) and _SAFE_ID_PATTERN.fullmatch(candidate):
+                return candidate
+
     incident = payload.get("incident")
     if isinstance(incident, dict):
         labels = incident.get("resource", {}).get("labels", {})
         if isinstance(labels, dict):
-            candidate = labels.get("model_monitor_id")
-            if isinstance(candidate, str) and _SAFE_ID_PATTERN.fullmatch(candidate):
-                return candidate
+            for lbl_key in ("model_monitor_id", "monitor_id"):
+                candidate = labels.get(lbl_key)
+                if isinstance(candidate, str) and _SAFE_ID_PATTERN.fullmatch(candidate):
+                    return candidate
+
+    nested_match = _find_monitor_id_in_obj(payload)
+    if nested_match:
+        return nested_match
 
     raise ValueError("Unable to extract a valid Vertex AI ModelMonitor ID from notification payload.")
 
@@ -169,9 +219,10 @@ def create_app() -> FastAPI:
             return {"status": "ignored_unrecognized_payload"}
 
         # Ignore monitoring infrastructure errors so Pub/Sub ACKs without triggering spurious retraining
-        job_error = payload.get("job_error")
+        job_error = payload.get("job_error") or payload.get("jobError")
         if job_error:
             logger.warning("Ignoring Model Monitoring job_error for monitor %s: %s", monitor_id, job_error)
+            print(f"[ct-submission] Ignored job_error for monitor={monitor_id}: {job_error}", flush=True)
             return {"status": "ignored_job_error", "monitor_id": monitor_id}
 
         bucket_name = os.environ.get("DATA_BUCKET", "").strip()
@@ -225,6 +276,10 @@ def create_app() -> FastAPI:
         )
         resource_name = str(getattr(job, "resource_name", job_display_name))
         logger.info("Submitted drift retraining PipelineJob: %s", resource_name)
+        print(
+            f"[ct-submission] Submitted drift retraining PipelineJob={resource_name} for monitor={monitor_id}",
+            flush=True,
+        )
         return {
             "status": "submitted",
             "monitor_id": monitor_id,

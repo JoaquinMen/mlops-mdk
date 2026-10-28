@@ -47,7 +47,7 @@ class ShadowModeEndpointStrategy(EndpointHandlingStrategy):
             # endpoint in the defined BQ destination table.
             enable_request_response_logging=True,
             request_response_logging_sampling_rate=1.0,  # Default: 0.0
-            request_response_logging_bq_destination_table=f"bq://{project_id}.vertex_ai.endpoint_logs",
+            request_response_logging_bq_destination_table=f"bq://{project_id}.ml_dataset.endpoint_logs",
         )
         return endpoint
 
@@ -72,7 +72,7 @@ class ExistingOrCreateEndpointStrategy(EndpointHandlingStrategy):
             # endpoint in the defined BQ destination table.
             enable_request_response_logging=True,
             request_response_logging_sampling_rate=1.0,  # Default: 0.0
-            request_response_logging_bq_destination_table=f"bq://{project_id}.vertex_ai.endpoint_logs",
+            request_response_logging_bq_destination_table=f"bq://{project_id}.ml_dataset.endpoint_logs",
         )
         return endpoint
 

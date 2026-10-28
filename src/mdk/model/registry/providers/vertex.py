@@ -255,6 +255,8 @@ class VertexAIModelRegistryProvider(ModelRegistryProvider):
                 artifact_uri=artifact_folder_uri,
                 serving_container_image_uri=cfg.serving_container_image_uri,
                 serving_container_ports=cfg.serving_container_ports,
+                serving_container_predict_route=cfg.serving_container_predict_route,
+                serving_container_health_route=cfg.serving_container_health_route,
                 parent_model=parent_model_resource_name,
                 model_id=model_id_for_new_model,
                 version_aliases=cfg.model_version_aliases,
@@ -381,12 +383,17 @@ class VertexAIModelRegistryProvider(ModelRegistryProvider):
                         f"Found previous version '{previous_version_details.version_id}' to assign 'default' alias to."
                     )
 
-                    # Add 'default' alias to the previous version
+                    # Add 'default' (and 'champion' if rolling back a champion candidate) to the previous version
                     new_previous_aliases = list(
                         previous_version_details.version_aliases
                     )
                     if "default" not in new_previous_aliases:
                         new_previous_aliases.append("default")
+                    if (
+                        "champion" in target_version_details.version_aliases
+                        and "champion" not in new_previous_aliases
+                    ):
+                        new_previous_aliases.append("champion")
 
                     model_registry.add_version_aliases(
                         new_aliases=new_previous_aliases,

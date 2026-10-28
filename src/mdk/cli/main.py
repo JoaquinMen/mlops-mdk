@@ -55,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     args_dict = vars(clargs)
 
     func = args_dict.pop("func", None)
+    args_dict.pop("subcommand", None)
     if func is None:
         logger.error("No command specified.")
         return 1

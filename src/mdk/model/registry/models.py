@@ -31,6 +31,8 @@ class VertexAISettings(BaseModel):
     # Default serving container image:
     serving_container_image_uri: Optional[str] = None
     serving_container_ports: Optional[List[int]] = [8080]
+    serving_container_predict_route: Optional[str] = "/predict"
+    serving_container_health_route: Optional[str] = "/health"
     model_labels: Dict[str, str] = {}
 
 

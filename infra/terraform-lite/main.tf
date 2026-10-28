@@ -75,6 +75,8 @@ resource "google_project_iam_member" "pipeline_sa_project_roles" {
     "roles/bigquery.dataEditor",
     "roles/bigquery.jobUser",
     "roles/artifactregistry.reader",
+    "roles/iam.serviceAccountUser",
+    "roles/logging.logWriter",
   ])
   project = var.project_id
   role    = each.value
@@ -87,10 +89,10 @@ resource "google_storage_bucket_iam_member" "pipeline_sa_bucket_admin" {
   member = "serviceAccount:${google_service_account.pipeline_sa.email}"
 }
 
-resource "google_service_account_iam_member" "pipeline_sa_self_act_as" {
-  service_account_id = google_service_account.pipeline_sa.name
-  role               = "roles/iam.serviceAccountUser"
-  member             = "serviceAccount:${google_service_account.pipeline_sa.email}"
+resource "google_storage_bucket_iam_member" "pipeline_sa_bucket_reader" {
+  bucket = google_storage_bucket.data_bucket.name
+  role   = "roles/storage.legacyBucketReader"
+  member = "serviceAccount:${google_service_account.pipeline_sa.email}"
 }
 
 resource "google_storage_bucket_object" "cloud_resources_manifest" {

@@ -66,7 +66,13 @@ def _download_model_from_gcs(storage_uri: str, dest_dir: pathlib.Path) -> pathli
     bucket_name, _, prefix = without_scheme.partition("/")
     prefix = prefix.rstrip("/")
 
-    client = storage.Client()
+    project = (
+        os.environ.get("GOOGLE_CLOUD_PROJECT")
+        or os.environ.get("GCLOUD_PROJECT")
+        or os.environ.get("CLOUD_ML_PROJECT_ID")
+        or "mdk-serving"
+    )
+    client = storage.Client(project=project)
     bucket = client.bucket(bucket_name)
     dest_dir.mkdir(parents=True, exist_ok=True)
     target_path = dest_dir / "model.joblib"
@@ -112,7 +118,12 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI):
-        fastapi_app.state.model = _load_pipeline_artifact()
+        try:
+            fastapi_app.state.model = _load_pipeline_artifact()
+        except Exception as exc:
+            logger.exception("Failed to preload model artifact on startup: %s", exc)
+            print(f"[tabular-serving] Startup preload error: {exc}", flush=True)
+            fastapi_app.state.model = None
         yield
 
     fastapi_app = FastAPI(
@@ -133,7 +144,12 @@ def create_app() -> FastAPI:
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    @fastapi_app.get(os.environ.get("AIP_HEALTH_ROUTE", "/health"))
+    health_routes = {"/health", os.environ.get("AIP_HEALTH_ROUTE", "/health").strip() or "/health"}
+    predict_routes = {
+        "/predict",
+        os.environ.get("AIP_PREDICT_ROUTE", "/predict").strip() or "/predict",
+    }
+
     async def health(request: Request) -> dict[str, str]:
         if getattr(request.app.state, "model", None) is None:
             request.app.state.model = _load_pipeline_artifact()
@@ -141,10 +157,6 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=503, detail="Model artifact is not loaded.")
         return {"status": "healthy"}
 
-    @fastapi_app.post(
-        os.environ.get("AIP_PREDICT_ROUTE", "/predict"),
-        response_model=PredictResponse,
-    )
     async def predict(payload: PredictRequest, request: Request) -> PredictResponse:
         model = getattr(request.app.state, "model", None)
         if model is None:
@@ -162,6 +174,13 @@ def create_app() -> FastAPI:
             scores = [float(p) for p in raw_preds]
 
         return PredictResponse(predictions=scores)
+
+    for h_route in sorted(health_routes):
+        fastapi_app.add_api_route(h_route, health, methods=["GET"])
+    for p_route in sorted(predict_routes):
+        fastapi_app.add_api_route(
+            p_route, predict, methods=["POST"], response_model=PredictResponse
+        )
 
     return fastapi_app
 

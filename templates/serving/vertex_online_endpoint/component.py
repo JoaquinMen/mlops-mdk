@@ -5,6 +5,7 @@ import logging
 from kfp import dsl
 from kfp.dsl import Artifact, Input, Metrics, Model, Output
 
+import mdk.config
 import mdk.model.deployment
 import mdk.model.registry
 import mdk.util.framework
@@ -57,7 +58,39 @@ def serve(
         gcp_config_path=gcp_config_filename,
         general_config_path=general_config_filename,
     )
-    endpoint_resource_name = mdk.model.deployment.deploy_model(config=dep_cfg)
+    try:
+        endpoint_resource_name = mdk.model.deployment.deploy_model(config=dep_cfg)
+    except Exception as deploy_err:
+        logger.error(
+            "Endpoint deployment failed for %s (%s); rolling back newly uploaded version so un-deployed artifact does not retain @champion alias.",
+            model_resource_name,
+            deploy_err,
+        )
+        try:
+            from mdk.model.registry.providers.factory import ProviderFactory
+
+            model_ref_fields = set(mdk.config.ModelReferenceConfig.model_fields.keys())
+            model_ref_data = dep_cfg.deployment.model_reference_config.model_dump(
+                include=model_ref_fields
+            )
+            uploaded_obj = mdk.model.registry.get_vertex_ai_model_object_for_inference(
+                model_reference_config_data=model_ref_data,
+                gcp_project_id=reg_cfg.gcp.project_id,
+                gcp_region=reg_cfg.gcp.region,
+                expanded_model_registry_endpoint=reg_cfg.gcp.expanded_model_registry_endpoint,
+            )
+            if uploaded_obj is not None:
+                reg_provider = ProviderFactory.get_provider(
+                    provider_name="vertex",
+                    project_id=reg_cfg.gcp.project_id,
+                    region=reg_cfg.gcp.region,
+                    expanded_model_registry_endpoint=reg_cfg.gcp.expanded_model_registry_endpoint,
+                )
+                reg_provider.delete_version(uploaded_obj)
+        except Exception as rollback_err:
+            logger.warning("Best-effort registry rollback encountered an error: %s", rollback_err)
+        raise
+
     serving_target.uri = endpoint_resource_name
     serving_target.metadata["inference_type"] = "real-time"
     serving_target.metadata["endpoint_resource_name"] = endpoint_resource_name

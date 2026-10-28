@@ -74,6 +74,19 @@ def preprocess(
     # Sort strictly chronologically to eliminate future-to-past temporal data leakage
     df = df.sort_values(timestamp_col, kind="mergesort").reset_index(drop=True)
 
+    rolling_window_rows = prep_cfg.get("rolling_window_rows")
+    if (
+        rolling_window_rows is not None
+        and int(rolling_window_rows) > 0
+        and len(df) > int(rolling_window_rows)
+    ):
+        df = df.tail(int(rolling_window_rows)).reset_index(drop=True)
+        logger.info(
+            "Applied rolling_window_rows=%d; retained %d most recent chronological records.",
+            int(rolling_window_rows),
+            len(df),
+        )
+
     n = len(df)
     train_frac = float(prep_cfg.get("train_split", 0.70))
     val_frac = float(prep_cfg.get("val_split", 0.15))

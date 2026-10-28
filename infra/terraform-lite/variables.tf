@@ -49,3 +49,9 @@ variable "ct_cooldown_minutes" {
   type        = number
   default     = 30
 }
+
+variable "ct_ingress" {
+  description = "Cloud Run ingress policy for ct-submission-service (defaults to INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER to satisfy Argolis/enterprise constraints/run.allowedIngress while allowing same-project Pub/Sub push)."
+  type        = string
+  default     = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+}

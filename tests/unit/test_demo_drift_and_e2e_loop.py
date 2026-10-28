@@ -304,12 +304,12 @@ def test_seed_data_and_simulate_drift_cli_commands(tmp_path, monkeypatch):
         ran_name = _trigger_on_demand_drift_job(
             project_id="fedex-mlops",
             region="us-central1",
+            data_bucket="fedex-mlops-dev-mdk-data",
             monitor_display_name="shipment-delay-monitor",
             serving_window_bq_uri="bq://fedex-mlops.ml_dataset.shipment_serving_window",
             baseline_bq_uri="bq://fedex-mlops.ml_dataset.shipment_delays_baseline",
             notification_channels=["projects/fedex-mlops/notificationChannels/123"],
             feature_thresholds={"weather_severity_index": 0.12},
-            feature_schema_map={"weather_severity_index": "float", "carrier_tier": "categorical"},
         )
     assert ran_name == fake_mon_job.name
 

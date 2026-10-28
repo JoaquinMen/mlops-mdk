@@ -180,6 +180,45 @@ def test_ct_submission_service_pubsub_drift_submission_cooldown_and_security(mon
         bucket_name="fedex-mlops-data", monitor_id="mon999"
     )
 
+    # 6b. Cloud Logging `ModelMonitoringJobAnomaliesLogEntry` sink format extracts `model_monitor_id`
+    cloud_logging_envelope = _encode_pubsub(
+        {
+            "insertId": "anom-001",
+            "jsonPayload": {
+                "@type": "type.googleapis.com/google.cloud.aiplatform.logging.ModelMonitoringJobAnomaliesLogEntry",
+                "anomalyObjective": "FEATURE_DRIFT",
+                "modelMonitoringJob": (
+                    "projects/721087920797/locations/us-central1/modelMonitors/mon555/modelMonitoringJobs/job999"
+                ),
+                "totalAnomaliesCount": 3,
+            },
+            "logName": "projects/fedex-mlops/logs/aiplatform.googleapis.com%2Fmodel_monitoring_job_anomaly",
+            "resource": {
+                "type": "aiplatform.googleapis.com/ModelMonitor",
+                "labels": {"model_monitor_id": "mon555", "location": "us-central1"},
+            },
+            "severity": "WARNING",
+        }
+    )
+    with (
+        patch(
+            "services.ct_submission_service.main.load_retraining_config_from_gcs",
+            return_value=yaml.safe_load(retraining_cfg_yaml),
+        ) as mock_load_log,
+        patch("services.ct_submission_service.main.aiplatform.init"),
+        patch("services.ct_submission_service.main.aiplatform.PipelineJob") as mock_pj_log,
+    ):
+        mock_pj_log.list.return_value = []
+        mock_pj_log.return_value = fake_job_instance
+        log_resp = client.post("/pubsub/push", json=cloud_logging_envelope)
+
+    assert log_resp.status_code == 200
+    assert log_resp.json()["status"] == "submitted"
+    assert log_resp.json()["monitor_id"] == "mon555"
+    mock_load_log.assert_called_once_with(
+        bucket_name="fedex-mlops-data", monitor_id="mon555"
+    )
+
     # 7. Direct GCS loader test (`load_retraining_config_from_gcs`) + unrecognized payload graceful ACK
     from services.ct_submission_service.main import load_retraining_config_from_gcs
 
@@ -222,7 +261,10 @@ def test_mdk_infra_up_populates_model_state_and_docker_terraform_fallback(tmp_pa
     from mdk.config import GCPConfig
 
     # Verify Docker fallback when local `terraform` is absent
-    with patch("mdk.cli.infra.shutil.which", side_effect=lambda b: "/usr/bin/docker" if b == "docker" else None):
+    with patch(
+        "mdk.cli.infra.shutil.which",
+        side_effect=lambda b, *a, **kw: "/usr/bin/docker" if b == "docker" else None,
+    ):
         cmd = build_terraform_command(tf_dir=tf_dir, args=["init"])
     assert cmd[:3] == ["/usr/bin/docker", "run", "--rm"]
     assert "hashicorp/terraform:1.9.8" in cmd
@@ -330,8 +372,9 @@ def test_terraform_lite_and_ct_hcl_security_and_completeness():
     assert '"DOCKER"' in combined_hcl
     assert 'resource "google_pubsub_topic"' in combined_hcl
     assert 'resource "google_monitoring_notification_channel"' in combined_hcl
+    assert 'resource "google_monitoring_alert_policy"' in combined_hcl
     assert 'resource "google_cloud_run_v2_service"' in combined_hcl
-    assert 'resource "google_cloud_run_v2_service_iam_member"' in combined_hcl
+    assert 'resource "google_project_iam_member" "ct_push_invoker"' in combined_hcl
     assert "roles/run.invoker" in combined_hcl
     assert "allUsers" not in combined_hcl
     assert "allAuthenticatedUsers" not in combined_hcl

@@ -53,12 +53,13 @@ def upload(
     """
 
     if dest.startswith("gs://"):
-        # with open("config/gcp_config.yml", "r") as fin:
-        #     gcp_config = yaml.safe_load(fin)
-        # project_id = gcp_config["project_id"]
-
-        # client = google.cloud.storage.Client(project=project_id)
-        client = google.cloud.storage.Client()
+        project = (
+            os.environ.get("GOOGLE_CLOUD_PROJECT")
+            or os.environ.get("GCLOUD_PROJECT")
+            or os.environ.get("CLOUD_ML_PROJECT_ID")
+            or None
+        )
+        client = google.cloud.storage.Client(project=project)
         upload_to_gcs_uri(client, src, dest)
     else:
         if mkdir:
@@ -87,12 +88,13 @@ def download(
             be copied.
     """
     if src.startswith("gs://"):
-        # with open("config/gcp_config.yml", "r") as fin:
-        #     gcp_config = yaml.safe_load(fin)
-        # project_id = gcp_config["project_id"]
-
-        # client = google.cloud.storage.Client(project=project_id)
-        client = google.cloud.storage.Client()
+        project = (
+            os.environ.get("GOOGLE_CLOUD_PROJECT")
+            or os.environ.get("GCLOUD_PROJECT")
+            or os.environ.get("CLOUD_ML_PROJECT_ID")
+            or None
+        )
+        client = google.cloud.storage.Client(project=project)
         download_from_gcs_uri(client, src, dest)
     else:
         shutil.copy(src, dest)
@@ -115,8 +117,9 @@ def upload_to_gcs_uri(
 
     bucket_name, remote_path = _parse_gcs_uri(gcs_uri)
 
-    # Do the upload.
-    bucket = client.get_bucket(bucket_name)
+    # Use client.bucket() instead of client.get_bucket() so object-only IAM roles
+    # (roles/storage.objectAdmin / roles/storage.objectViewer) succeed without storage.buckets.get.
+    bucket = client.bucket(bucket_name)
     blob = bucket.blob(remote_path)
     blob.upload_from_filename(local_filename)
 
@@ -138,8 +141,9 @@ def download_from_gcs_uri(
 
     bucket_name, remote_path = _parse_gcs_uri(gcs_uri)
 
-    # Do the download.
-    bucket = client.get_bucket(bucket_name)
+    # Use client.bucket() instead of client.get_bucket() so object-only IAM roles
+    # (roles/storage.objectViewer) succeed without storage.buckets.get.
+    bucket = client.bucket(bucket_name)
     blob = bucket.blob(remote_path)
     blob.download_to_filename(local_filename)
 

@@ -165,6 +165,15 @@ class VertexAIDeploymentProvider(DeploymentProvider):
                 deployed_model_id=found_deployed_model_id
             )
 
+        extra_deploy_kwargs: Dict[str, Any] = {}
+        if (
+            isinstance(deployment_strategy, strategies.DeployNewModelToEndpointStrategy)
+            and self.config.gcp.pipeline_service_account
+        ):
+            extra_deploy_kwargs["service_account"] = (
+                self.config.gcp.pipeline_service_account
+            )
+
         # Execute the chosen strategy
         deployment_strategy.execute_deployment_action(
             endpoint=endpoint,
@@ -174,11 +183,34 @@ class VertexAIDeploymentProvider(DeploymentProvider):
             machine_type=self.config.deployment.machine_type,
             min_replica_count=self.config.deployment.min_replica_count,
             max_replica_count=self.config.deployment.max_replica_count,
-            # **kwargs # Pass through any extra kwargs
+            **extra_deploy_kwargs,
         )
         logger.info(
             f"Successfully updated or deployed model to endpoint: {endpoint.resource_name}"
         )
+
+        # Cleanly undeploy demoted 0%-traffic model replicas after primary Champion cutover
+        if (
+            isinstance(
+                traffic_strategy, strategies.PrimaryDeploymentTrafficSplitStrategy
+            )
+            and found_deployed_model_id is None
+            and deployed_models_details
+        ):
+            for old_deployed_id in list(deployed_models_details.keys()):
+                try:
+                    logger.info(
+                        "Undeploying superseded 0%%-traffic replica '%s' from endpoint '%s'.",
+                        old_deployed_id,
+                        endpoint.display_name,
+                    )
+                    endpoint.undeploy(deployed_model_id=old_deployed_id)
+                except Exception as undeploy_err:
+                    logger.warning(
+                        "Best-effort undeploy of old replica '%s' failed: %s",
+                        old_deployed_id,
+                        undeploy_err,
+                    )
 
         # 4. Update Expanded Model Registry
         if self.registry_client:

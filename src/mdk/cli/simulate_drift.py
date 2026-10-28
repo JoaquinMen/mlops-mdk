@@ -36,18 +36,23 @@ logger = logging.getLogger(__name__)
 def _trigger_on_demand_drift_job(
     project_id: str,
     region: str,
+    data_bucket: str,
     monitor_display_name: str,
     serving_window_bq_uri: str,
     baseline_bq_uri: str,
     notification_channels: list[str],
     feature_thresholds: dict[str, float],
-    feature_schema_map: dict[str, str],
 ) -> str | None:
     """Runs an immediate Vertex AI Model Monitoring v2 job against the winter-storm serving window."""
     import vertexai
     from vertexai.resources.preview import ml_monitoring
 
-    vertexai.init(project=project_id, location=region)
+    bucket_clean = data_bucket.removeprefix("gs://").rstrip("/")
+    vertexai.init(
+        project=project_id,
+        location=region,
+        staging_bucket=f"gs://{bucket_clean}/staging",
+    )
     monitors = ml_monitoring.ModelMonitor.list(
         filter=f'display_name="{monitor_display_name}"'
     )
@@ -58,26 +63,11 @@ def _trigger_on_demand_drift_job(
         )
         return None
 
-    monitor = monitors[0]
+    # Pick the newest monitor (e.g., latest promoted champion version)
+    monitor: Any = monitors[-1]
     target_ds = ml_monitoring.spec.MonitoringInput(table_uri=serving_window_bq_uri)
     baseline_ds = ml_monitoring.spec.MonitoringInput(table_uri=baseline_bq_uri)
 
-    numeric_metrics = {}
-    categorical_metrics = {}
-    for feat, ftype in feature_schema_map.items():
-        thresh = feature_thresholds.get(feat, 0.15)
-        if ftype in ("float", "integer"):
-            numeric_metrics[feat] = ml_monitoring.spec.DriftMetricSpec(
-                distance_metric="jensen_shannon_divergence",
-                 alert_threshold=thresh,
-            )
-        else:
-            categorical_metrics[feat] = ml_monitoring.spec.DriftMetricSpec(
-                distance_metric="l_infinity",
-                alert_threshold=thresh,
-            )
-
-    # Fallback compatible with Vertex AI preview SDK signatures
     drift_spec = ml_monitoring.spec.DataDriftSpec(
         categorical_metric_type="l_infinity",
         numeric_metric_type="jensen_shannon_divergence",
@@ -91,9 +81,13 @@ def _trigger_on_demand_drift_job(
     notif_spec = (
         ml_monitoring.spec.NotificationSpec(
             notification_channels=notification_channels,
+            enable_cloud_logging=True,
         )
         if notification_channels
         else None
+    )
+    output_spec = ml_monitoring.spec.OutputSpec(
+        gcs_base_dir=f"gs://{bucket_clean}/monitoring-logs"
     )
 
     job = monitor.run(
@@ -102,9 +96,16 @@ def _trigger_on_demand_drift_job(
         target_dataset=target_ds,
         tabular_objective_spec=tabular_objective,
         notification_spec=notif_spec,
+        output_spec=output_spec,
+        sync=True,
     )
-    job_name = str(getattr(job, "name", getattr(job, "resource_name", "")))
-    logger.info("Triggered on-demand Model Monitoring v2 drift job: %s", job_name)
+    gca_res = getattr(job, "_gca_resource", None)
+    job_name = str(
+        getattr(job, "resource_name", None)
+        or getattr(gca_res, "name", None)
+        or getattr(job, "name", "")
+    )
+    logger.info("Completed on-demand Model Monitoring v2 drift job: %s", job_name)
     return job_name
 
 
@@ -186,12 +187,12 @@ def simulate_drift(
     job_name = _trigger_on_demand_drift_job(
         project_id=gcp_cfg.project_id,
         region=gcp_cfg.region,
+        data_bucket=gcp_cfg.data_bucket,
         monitor_display_name=mon_cfg.get("model_monitor_display_name", "shipment-delay-monitor"),
         serving_window_bq_uri=f"bq://{serving_window_table}",
         baseline_bq_uri=f"bq://{baseline_table}",
         notification_channels=channels,
         feature_thresholds=mon_cfg.get("feature_drift", {}).get("feature_alert_thresholds", {}),
-        feature_schema_map=mon_cfg.get("feature_fields_schema_map", {}),
     )
 
     logger.info("✓ Winter-storm drift simulation complete.")

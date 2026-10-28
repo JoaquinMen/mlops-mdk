@@ -43,7 +43,14 @@ class VertexAIMonitoringProvider(MonitoringProvider):
         logger.info(
             f"Initializing Vertex AI for project '{config.gcp.project_id}' in '{config.gcp.region}'"
         )
-        vertexai.init(project=config.gcp.project_id, location=config.gcp.region)
+        staging_bucket = config.gcp.pipeline_staging_dir
+        if staging_bucket and not staging_bucket.startswith("gs://"):
+            staging_bucket = f"gs://{staging_bucket}"
+        vertexai.init(
+            project=config.gcp.project_id,
+            location=config.gcp.region,
+            staging_bucket=staging_bucket or None,
+        )
 
     def set_up_monitoring(
         self,
@@ -345,9 +352,12 @@ class VertexAIMonitoringProvider(MonitoringProvider):
         retraining_cfg = self.config.monitoring.retraining
 
         # Extract the final component (ID) from the resource names
-        monitor_id = monitor.name.split("/")[-1]
-        job_id = job.name.split("/")[-1] if job else None
-        schedule_id = schedule.name.split("/")[-1] if schedule else None
+        monitor_res = getattr(monitor, "resource_name", getattr(monitor, "name", ""))
+        job_res = getattr(job, "resource_name", getattr(job, "name", "")) if job else ""
+        sched_res = getattr(schedule, "resource_name", getattr(schedule, "name", "")) if schedule else ""
+        monitor_id = monitor_res.split("/")[-1]
+        job_id = job_res.split("/")[-1] if job_res else None
+        schedule_id = sched_res.split("/")[-1] if sched_res else None
 
         mdk.util.auto_retraining.set_up_retraining_via_model_monitoring(
             monitor_id=monitor_id,
@@ -363,6 +373,7 @@ class VertexAIMonitoringProvider(MonitoringProvider):
             ar_repo=gcp_cfg.artifact_registry_repo,
             environment=gcp_cfg.deployment_environment,
             app_root=retraining_cfg.app_root,
+            project_id=gcp_cfg.project_id,
         )
 
     def _get_job_console_url(self, job_resource_name: str) -> str:
