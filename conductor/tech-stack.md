@@ -1,7 +1,7 @@
 # Technology Stack & Architectural Constraints
 
 ## Core Languages & Runtime
-- **Python**: `>=3.11` (managed deterministically via `uv` with `pyproject.toml` and `uv.lock`).
+- **Python**: `>=3.12,<3.14` (managed deterministically via `uv` with `pyproject.toml`, `.python-version`, and `uv.lock`; remote training and serving container images use `python:3.11-slim`).
 - **HCL (Terraform)**: `>= 1.5` with `hashicorp/google` and `hashicorp/google-beta` providers (`>= 6.0, < 8.0`) using native Google Cloud resources (zero external Git module dependencies).
 
 ## MLOps & ML Frameworks
@@ -17,4 +17,4 @@
 ## Quality, Linting & Testing Tooling
 - **Test Runner & Coverage**: `pytest>=8.3.0`, `pytest-cov>=5.0.0`, `httpx>=0.27.0` (for FastAPI `TestClient`).
 - **Static Analysis & Formatting**: `ruff>=0.8.0`, `mypy>=1.13.0`, `types-PyYAML`, `types-requests`.
-- **CI/CD**: GitHub Actions (`.github/workflows/validate_templates.yml`, `.github/workflows/build_and_deploy_pipelines.yml`).
+- **CI/CD**: GitHub Actions (`.github/workflows/validate_templates.yml`, `.github/workflows/build_and_deploy_pipelines.yml`, `.github/workflows/retrain_and_challenge.yml`).
