@@ -34,6 +34,7 @@ class VertexAISettings(BaseModel):
     serving_container_predict_route: Optional[str] = "/predict"
     serving_container_health_route: Optional[str] = "/health"
     model_labels: Dict[str, str] = {}
+    is_default_version: bool = True
 
 
 class ExpandedModelRegistrySettings(BaseModel):

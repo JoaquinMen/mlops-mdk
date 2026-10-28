@@ -61,3 +61,22 @@ variable "github_repository" {
   type        = string
   default     = "JoaquinMen/mlops-mdk"
 }
+
+variable "feature_store_config" {
+  description = "Native Vertex AI Feature Store (BigQuery-backed FeatureGroup + optional FeatureOnlineStore) configuration (ADR-006 / GOV-02)."
+  type = object({
+    enabled               = optional(bool, true)
+    feature_group_id      = optional(string, "shipment_delays_fg")
+    source_table_id       = optional(string, "shipment_delays_train")
+    entity_id_columns     = optional(list(string), ["shipment_id"])
+    feature_names         = optional(list(string), ["distance_miles", "package_weight_lbs", "weather_severity_index", "hub_utilization_pct", "carrier_tier", "origin_region", "destination_region"])
+    enable_online_store   = optional(bool, false)
+    online_store_name     = optional(string, "mdk_shipment_online_store")
+    feature_view_id       = optional(string, "shipment_delays_fv")
+    online_sync_cron      = optional(string, "0 * * * *")
+    create_seed_bq_table  = optional(bool, true)
+    feature_timestamp_col = optional(string, "dispatch_timestamp")
+  })
+  default = {}
+}
+

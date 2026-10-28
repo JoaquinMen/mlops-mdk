@@ -23,6 +23,20 @@ preprocessing:
   test_split: 0.15
   rolling_window_rows: 1200
 
+feature_store:
+  enabled: true
+  feature_group_id: shipment_delays_fg
+  source_bq_table: "{project_id}.{bq_dataset_id}.shipment_delays_train"
+  entity_id_columns:
+    - shipment_id
+  feature_timestamp_column: dispatch_timestamp
+  target_column: is_delayed
+  online_store_name: mdk_shipment_online_store
+  feature_view_id: shipment_delays_fv
+  point_in_time_join: true
+  register_feature_group_on_run: false
+
+
 training:
   model_filename: model.joblib
   cron_schedule: "0 2 * * 0"

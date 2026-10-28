@@ -52,3 +52,19 @@ output "github_workload_identity_provider" {
   description = "Workload Identity Federation provider resource name for GitHub Actions OIDC."
   value       = google_iam_workload_identity_pool_provider.github_provider.name
 }
+
+output "feature_group_id" {
+  description = "Provisioned Vertex AI FeatureGroup ID (zero-copy over BigQuery)."
+  value       = var.feature_store_config.enabled ? google_vertex_ai_feature_group.mdk_feature_group[0].name : ""
+}
+
+output "feature_store_bq_source_uri" {
+  description = "Underlying BigQuery source URI backing the Vertex AI FeatureGroup."
+  value       = "bq://${var.project_id}.${google_bigquery_dataset.ml_dataset.dataset_id}.${var.feature_store_config.source_table_id}"
+}
+
+output "feature_online_store_name" {
+  description = "Optional Vertex AI FeatureOnlineStore name when enable_online_store = true."
+  value       = var.feature_store_config.enabled && var.feature_store_config.enable_online_store ? google_vertex_ai_feature_online_store.mdk_online_store[0].name : ""
+}
+

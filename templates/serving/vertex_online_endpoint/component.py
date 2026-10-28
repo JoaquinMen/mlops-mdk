@@ -54,6 +54,53 @@ def serve(
     registered_model.uri = model_resource_name
     registered_model.metadata["model_resource_name"] = model_resource_name
 
+    # GOV-03 & GOV-04: Attach native Vertex AI ModelEvaluation and persist JSON Model Card in GCS
+    feature_lineage = {
+        k: metrics_summary[k]
+        for k in (
+            "feature_group_id",
+            "source_bq_uri",
+            "feature_contract_sha256",
+            "point_in_time_correct",
+            "dataplex_lineage_enabled",
+        )
+        if k in metrics_summary
+    }
+    numeric_metrics = {
+        k: float(v)
+        for k, v in metrics_summary.items()
+        if isinstance(v, (int, float)) and not isinstance(v, bool)
+    }
+    try:
+        eval_res_name = mdk.model.registry.import_model_evaluation_to_vertex(
+            model_resource_name=model_resource_name,
+            project_id=reg_cfg.gcp.project_id,
+            region=reg_cfg.gcp.region,
+            metrics=numeric_metrics,
+            pipeline_job_id=pipeline_job_name,
+            feature_lineage=feature_lineage,
+        )
+        if eval_res_name:
+            registered_model.metadata["model_evaluation_resource_name"] = eval_res_name
+    except Exception as eval_err:
+        logger.debug("Best-effort ModelEvaluation import skipped: %s", eval_err)
+
+    try:
+        card_uri = mdk.model.registry.upload_model_card(
+            artifact_folder_uri=trained_model.uri,
+            model_name=reg_cfg.metadata.vertex_mr.model_name,
+            model_resource_name=model_resource_name,
+            aliases=list(reg_cfg.metadata.vertex_mr.model_version_aliases or ["champion"]),
+            metrics=numeric_metrics,
+            feature_lineage=feature_lineage,
+            pipeline_job_id=pipeline_job_name,
+            git_commit=reg_cfg.metadata.expanded_mr.git_commit_hash,
+            git_branch=reg_cfg.metadata.expanded_mr.git_branch or "feature-store",
+        )
+        registered_model.metadata["model_card_uri"] = card_uri
+    except Exception as card_err:
+        logger.debug("Best-effort Model Card upload skipped: %s", card_err)
+
     dep_cfg = DeploymentAppConfig.from_yaml_files(
         gcp_config_path=gcp_config_filename,
         general_config_path=general_config_filename,

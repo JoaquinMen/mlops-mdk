@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MLOps Development Kit (MDK) — 3-Minute Preview &amp; Feature Store Walkthrough</title>
+  <style>
+    :root {
+      --bg: #FFFFFF;
+      --surface: #F8F9FA;
+      --border: #D9D9D9;
+      --ink: #202124;
+      --sub: #5F6368;
+      --blue: #4285F4;
+      --blue-dark: #1967D2;
+      --blue-tint: #E8F0FE;
+      --slate: #E8EAED;
+      --green: #137333;
+      --green-bg: #E6F4EA;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Google Sans", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: #F1F3F4;
+      color: var(--ink);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-height: 100vh;
+      padding: 20px;
+    }
+    .deck-header {
+      width: 100%;
+      max-width: 1200px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    .deck-header h1 {
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--sub);
+    }
+    .controls {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    button.nav-btn {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+      cursor: pointer;
+    }
+    button.nav-btn:hover { border-color: var(--blue); color: var(--blue); }
+    .slide-frame {
+      width: 100%;
+      max-width: 1200px;
+      aspect-ratio: 16 / 9;
+      background: var(--bg);
+      border-radius: 12px;
+      box-shadow: 0 8px 28px rgba(32, 33, 36, 0.10);
+      position: relative;
+      overflow: hidden;
+      padding: 40px 52px 56px 52px;
+      display: none;
+      flex-direction: column;
+    }
+    .slide-frame.active { display: flex; }
+    .top-bar {
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 5px;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+    }
+    .top-bar span:nth-child(1) { background: #4285F4; }
+    .top-bar span:nth-child(2) { background: #EA4335; }
+    .top-bar span:nth-child(3) { background: #FBBC04; }
+    .top-bar span:nth-child(4) { background: #34A853; }
+    .eyebrow {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--blue);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 6px;
+    }
+    .slide-title {
+      font-size: 28px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 6px;
+    }
+    .slide-sub {
+      font-size: 14px;
+      color: var(--sub);
+      margin-bottom: 22px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+      flex: 1;
+    }
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 16px;
+      flex: 1;
+    }
+    .grid-5 {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      position: relative;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 6px 16px rgba(66, 133, 244, 0.12);
+      border-color: var(--blue);
+    }
+    .card h3 {
+      font-size: 16px;
+      color: var(--ink);
+      border-bottom: 1px solid var(--ink);
+      padding-bottom: 6px;
+    }
+    .card p, .card li {
+      font-size: 13px;
+      color: var(--sub);
+      line-height: 1.45;
+    }
+    .card ul { padding-left: 16px; display: flex; flex-direction: column; gap: 5px; }
+    .pill {
+      display: inline-block;
+      background: var(--blue-tint);
+      color: var(--blue-dark);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 99px;
+      width: fit-content;
+    }
+    .pass-badge {
+      background: var(--green-bg);
+      color: var(--green);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 99px;
+      width: fit-content;
+    }
+    .pin {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: var(--blue);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .slide-footer {
+      position: absolute;
+      bottom: 14px;
+      left: 52px;
+      right: 52px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--sub);
+    }
+    .speaker-box {
+      width: 100%;
+      max-width: 1200px;
+      margin-top: 14px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 18px;
+      font-size: 13px;
+      color: var(--ink);
+      line-height: 1.5;
+    }
+    code {
+      font-family: "Roboto Mono", monospace;
+      font-size: 12px;
+      background: #E8EAED;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="deck-header">
+    <h1>MLOps Development Kit (MDK) — 3-Minute Preview &amp; Feature Store Walkthrough (<code>feature-store</code> branch)</h1>
+    <div class="controls">
+      <button class="nav-btn" onclick="prevSlide()">&#8592; Prev</button>
+      <span id="slide-indicator" style="font-size:13px;font-weight:600;">1 / 6</span>
+      <button class="nav-btn" onclick="nextSlide()">Next &#8594;</button>
+    </div>
+  </div>
+
+  <!-- Slide 1 -->
+  <section class="slide-frame active" data-notes="[0:00 - 0:20] Welcome! In the next 3 minutes we'll walk through what the MLOps Development Kit (MDK) is, how its 5-Slot Composable Architecture works in Joaco's repository, and how the feature-store branch implements Native Vertex AI Feature Store (ADR-006) and Governance & Lineage Controls GOV-01 through GOV-04.">
+    <div class="top-bar"><span></span><span></span><span></span><span></span></div>
+    <div style="margin:auto 0;">
+      <div class="eyebrow">3-Minute Architecture &amp; Demo Walkthrough</div>
+      <h2 style="font-size:42px;font-weight:700;line-height:1.18;margin-bottom:12px;">
+        MLOps Development Kit (MDK)<br/>
+        <span style="color:var(--blue);">5-Slot Composable MLOps, Feature Store &amp; Lineage</span>
+      </h2>
+      <p style="font-size:16px;color:var(--sub);max-width:820px;line-height:1.5;margin-bottom:24px;">
+        Config-Only Model Onboarding (<code>models/shipment_delay_demo/</code>) &bull; Canonical 5-Slot KFP v2 Pipeline (<code>templates/pipelines/e2e_ct_pipeline/</code>) &bull; Zero-Copy BigQuery Feature Store &amp; Auditable Governance (<code>feature-store</code> branch)
+      </p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <span class="pill">① What is MDK?</span>
+        <span class="pill">② 5-Slot Architecture</span>
+        <span class="pill">③ Native Feature Store (ADR-006)</span>
+        <span class="pill">④ Governance &amp; Lineage (GOV-01..04)</span>
+      </div>
+    </div>
+    <div class="slide-footer">
+      <span>Google Cloud Consulting | MLOps Development Kit (MDK)</span>
+      <span>Slide 1 of 6</span>
+    </div>
+  </section>
+
+  <!-- Slide 2 -->
+  <section class="slide-frame" data-notes="[0:20 - 0:55] What is MDK? Data Scientists define models using 2 YAML files inside models/<model_name>/config/ with zero Python boilerplate. Platform engineers maintain the reusable 5-slot KFP v2 components under templates/ and the single-project Terraform Lite + Continuous Training stack under infra/terraform-lite/.">
+    <div class="top-bar"><span></span><span></span><span></span><span></span></div>
+    <div class="eyebrow">01 / Executive Overview</div>
+    <div class="slide-title">What is MDK? Config-Driven MLOps on Vertex AI</div>
+    <div class="slide-sub">Separates Data Science model configuration (YAML) from Platform MLOps infrastructure (Terraform + KFP v2 Slots)</div>
+    <div class="grid-3">
+      <div class="card" contenteditable="true">
+        <span class="pill">① Config-Only Models</span>
+        <h3>Zero Python in <code>models/</code></h3>
+        <ul>
+          <li><code>models/shipment_delay_demo/config/config.yml</code> declares features, hyperparameters, thresholds &amp; drift rules</li>
+          <li><code>pipeline_config.yml</code> binds the 5 composable KFP slots</li>
+          <li><code>mdk init &lt;name&gt;</code> scaffolds a new model in seconds</li>
+        </ul>
+      </div>
+      <div class="card" contenteditable="true">
+        <span class="pill">② Single-Project Lite Mode</span>
+        <h3>Zero External Metadata DB</h3>
+        <ul>
+          <li>Native Vertex AI Model Registry aliases (<code>@champion</code>, <code>@challenger</code>)</li>
+          <li>Self-contained <code>infra/terraform-lite/</code> provisions AR, BQ, GCS, WIF &amp; Cloud Run CT</li>
+          <li>Keyless GitHub Actions OIDC retraining workflow</li>
+        </ul>
+      </div>
+      <div class="card" contenteditable="true">
+        <span class="pill">③ Closed-Loop Retraining</span>
+        <h3>Drift-Triggered CT</h3>
+        <ul>
+          <li>Vertex AI Model Monitoring v2 detects feature shift (JS / L&infin;)</li>
+          <li>Cloud Monitoring &rarr; Pub/Sub &rarr; Cloud Run <code>ct-submission-service</code></li>
+          <li>Triggers <code>shipment_delay_e2e</code> with cooldown guards</li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-footer">
+      <span>Google Cloud Consulting | MLOps Development Kit (MDK)</span>
+      <span>Slide 2 of 6</span>
+    </div>
+  </section>
+
+  <!-- Slide 3 -->
+  <section class="slide-frame" data-notes="[0:55 - 1:35] Every use case runs through a single canonical 5-slot KFP v2 pipeline in templates/pipelines/e2e_ct_pipeline/pipeline.py: preprocess -> train -> evaluate -> conditional serve -> monitor. mdk validate enforces the exact Slot I/O contract before compiling.">
+    <div class="top-bar"><span></span><span></span><span></span><span></span></div>
+    <div class="eyebrow">02 / 5-Slot Composable Pipeline</div>
+    <div class="slide-title">One Canonical KFP v2 Pipeline Across All Use Cases</div>
+    <div class="slide-sub"><code>templates/pipelines/e2e_ct_pipeline/pipeline.py</code> dynamically loads 5 standardized slots validated by <code>mdk validate</code></div>
+    <div class="grid-5">
+      <div class="card">
+        <span class="pill">Slot 1: preprocess</span>
+        <h3>BQ / Feature Store</h3>
+        <p><code>bq_tabular</code> or <code>vertex_feature_store</code>: Point-in-Time split + lineage stamp</p>
+      </div>
+      <div class="card">
+        <span class="pill">Slot 2: train</span>
+        <h3>Zero-Skew Pipeline</h3>
+        <p><code>xgboost_sklearn</code>: fits <code>ColumnTransformer</code> + estimator into <code>model.joblib</code></p>
+      </div>
+      <div class="card">
+        <span class="pill">Slot 3: evaluate</span>
+        <h3>Blessing Gate</h3>
+        <p><code>champion_challenger</code>: Challenger vs. <code>@champion</code> on held-out test split</p>
+      </div>
+      <div class="card">
+        <span class="pill">Slot 4: serve</span>
+        <h3>Conditional Promote</h3>
+        <p><code>dsl.If(is_blessed)</code>: uploads <code>@champion</code>, Eval tab, Model Card &amp; Endpoint</p>
+      </div>
+      <div class="card">
+        <span class="pill">Slot 5: monitor</span>
+        <h3>Drift + Auto-CT</h3>
+        <p><code>vertex_drift_monitor</code>: Model Monitoring v2 wired to Pub/Sub + Cloud Run</p>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px;">
+      <h3>Strict Architectural Invariants Verified on Every Commit (<code>uv run mdk validate</code>)</h3>
+      <p><strong>Invariant 1:</strong> Strictly one pipeline definition (<code>e2e_ct_pipeline/pipeline.py</code>) &bull; <strong>Invariant 2:</strong> Zero <code>.py</code> files in <code>models/&lt;name&gt;/</code> &bull; <strong>Invariant 3:</strong> Compiled KFP v2 IR isolated in <code>models/&lt;name&gt;/.build/</code></p>
+    </div>
+    <div class="slide-footer">
+      <span>Google Cloud Consulting | MLOps Development Kit (MDK)</span>
+      <span>Slide 3 of 6</span>
+    </div>
+  </section>
+
+  <!-- Slide 4 -->
+  <section class="slide-frame" data-notes="[1:35 - 2:10] On the feature-store branch, we implement Native Vertex AI Feature Store (ADR-006 & GOV-02) with zero data duplication. Terraform provisions google_vertex_ai_feature_group directly over BigQuery, and src/mdk/data/feature_store.py executes Point-in-Time AS OF joins and stamps SHA-256 contract digests.">
+    <div class="top-bar"><span></span><span></span><span></span><span></span></div>
+    <div class="eyebrow">03 / Native Vertex AI Feature Store (ADR-006 &amp; GOV-02)</div>
+    <div class="slide-title">Zero-Copy BigQuery Feature Store &amp; Point-in-Time Joins</div>
+    <div class="slide-sub">Eliminates offline data duplication while preventing future-to-past temporal leakage during training</div>
+    <div class="grid-3">
+      <div class="card">
+        <span class="pill">① Zero-Copy Offline Store</span>
+        <h3><code>infra/terraform-lite/feature_store.tf</code></h3>
+        <ul>
+          <li><code>google_vertex_ai_feature_group</code> points directly at <code>bq://&lt;project&gt;.ml_dataset.shipment_delays_train</code></li>
+          <li><code>google_vertex_ai_feature_group_feature</code> registers all 7 governed shipment features</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="pill">② Point-in-Time AS OF Join</span>
+        <h3><code>src/mdk/data/feature_store.py</code></h3>
+        <ul>
+          <li><code>FeatureContract</code> computes a deterministic 64-char SHA-256 schema digest</li>
+          <li><code>build_point_in_time_sql()</code> enforces <code>f.dispatch_timestamp &lt;= e.dispatch_timestamp</code></li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="pill">③ Optional Online Serving</span>
+        <h3><code>FeatureOnlineStore</code> + View</h3>
+        <ul>
+          <li>Opt-in <code>enable_online_store = true</code> provisions Bigtable-backed online store</li>
+          <li><code>fetch_online_features()</code> retrieves low-latency entity vectors by <code>shipment_id</code></li>
+        </ul>
+      </div>
+    </div>
+    <div class="slide-footer">
+      <span>Google Cloud Consulting | MLOps Development Kit (MDK)</span>
+      <span>Slide 4 of 6</span>
+    </div>
+  </section>
+
+  <!-- Slide 5 -->
+  <section class="slide-frame" data-notes="[2:10 - 2:40] Every governance and lineage requirement (GOV-01 through GOV-04) maps 1-to-1 to concrete files on the feature-store branch.">
+    <div class="top-bar"><span></span><span></span><span></span><span></span></div>
+    <div class="eyebrow">04 / Governance &amp; Lineage Matrix</div>
+    <div class="slide-title">Direct Mapping: GOV-01..04 to <code>feature-store</code> Branch</div>
+    <div class="slide-sub">Every governance control is demonstrated end-to-end across Terraform, SDK, and the 5-Slot Templates</div>
+    <div class="grid-4">
+      <div class="card">
+        <span class="pill">GOV-01: Data Lineage</span>
+        <h3>Dataplex + ML Metadata</h3>
+        <p>Enables <code>datalineage</code> &amp; <code>dataplex</code> APIs; <code>attach_kfp_dataset_lineage()</code> stamps <code>source_bq_uri</code> &amp; <code>feature_contract_sha256</code> on KFP Datasets.</p>
+      </div>
+      <div class="card">
+        <span class="pill">GOV-02: Feature Store</span>
+        <h3><code>vertex_feature_store</code> Slot</h3>
+        <p>Plug-in <code>preprocess</code> slot + <code>feature_store:</code> block in <code>models/shipment_delay_demo/config/config.yml</code>.</p>
+      </div>
+      <div class="card">
+        <span class="pill">GOV-03: Registry Eval Tab</span>
+        <h3>Native ModelEvaluation</h3>
+        <p><code>import_model_evaluation_to_vertex()</code> populates the Vertex AI Model Registry Evaluations tab + stages <code>@challenger</code>.</p>
+      </div>
+      <div class="card">
+        <span class="pill">GOV-04: Model Cards</span>
+        <h3>Auditable Promotion</h3>
+        <p><code>upload_model_card()</code> writes <code>model_card.json</code> in GCS linking Git SHA, Pipeline Run ID, Feature SHA-256 &amp; metrics.</p>
+      </div>
+    </div>
+    <div class="slide-footer">
+      <span>Google Cloud Consulting | MLOps Development Kit (MDK)</span>
+      <span>Slide 5 of 6</span>
+    </div>
+  </section>
+
+  <!-- Slide 6 -->
+  <section class="slide-frame" data-notes="[2:40 - 3:00] To wrap up: here is the 3-step live demo runbook on the feature-store branch of JoaquinMen/mlops-mdk.">
+    <div class="top-bar"><span></span><span></span><span></span><span></span></div>
+    <div class="eyebrow">05 / Live Demo Runbook</div>
+    <div class="slide-title">Running the <code>feature-store</code> Branch in 3 Commands</div>
+    <div class="slide-sub">Verified offline via <code>uv run pytest</code> and <code>uv run mdk validate</code>, and ready for live Vertex AI execution</div>
+    <div class="grid-3">
+      <div class="card">
+        <span class="pass-badge">Step 1 &bull; Validate &amp; Test</span>
+        <h3>Contract &amp; Governance Gate</h3>
+        <p><code>git checkout feature-store</code><br/><code>uv run mdk validate --model shipment_delay_demo</code><br/><code>uv run pytest -v</code></p>
+      </div>
+      <div class="card">
+        <span class="pass-badge">Step 2 &bull; Provision &amp; Seed</span>
+        <h3>Infra + FeatureGroup</h3>
+        <p><code>uv run mdk infra up --model shipment_delay_demo --env dev --project &lt;PROJECT_ID&gt;</code><br/><code>uv run python scripts/seed_data.py --model shipment_delay_demo --env dev</code></p>
+      </div>
+      <div class="card">
+        <span class="pass-badge">Step 3 &bull; Run &amp; Inspect</span>
+        <h3>5-Slot CT + Lineage</h3>
+        <p><code>uv run mdk run shipment_delay_demo --env dev</code><br/>Inspect Vertex AI Feature Store, ML Metadata Lineage Graph, Evaluations Tab &amp; <code>model_card.json</code>.</p>
+      </div>
+    </div>
+    <div class="slide-footer">
+      <span>Google Cloud Consulting | MLOps Development Kit (MDK)</span>
+      <span>Slide 6 of 6</span>
+    </div>
+  </section>
+
+  <div class="speaker-box" id="speaker-notes"></div>
+
+  <script>
+    const slides = Array.from(document.querySelectorAll('.slide-frame'));
+    const indicator = document.getElementById('slide-indicator');
+    const notesBox = document.getElementById('speaker-notes');
+    let idx = 0;
+    function render() {
+      slides.forEach((s, i) => s.classList.toggle('active', i === idx));
+      indicator.textContent = `${idx + 1} / ${slides.length}`;
+      notesBox.textContent = 'Speaker Notes: ' + (slides[idx].dataset.notes || '');
+    }
+    function nextSlide() { idx = (idx + 1) % slides.length; render(); }
+    function prevSlide() { idx = (idx - 1 + slides.length) % slides.length; render(); }
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight') nextSlide();
+      if (e.key === 'ArrowLeft') prevSlide();
+    });
+    render();
+  </script>
+</body>
+</html>

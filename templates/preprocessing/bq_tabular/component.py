@@ -10,6 +10,11 @@ from kfp.dsl import Dataset, Output, OutputPath
 import mdk.config
 import mdk.util.framework
 from mdk.data.db import validate_bq_table_identifier
+from mdk.data.feature_store import (
+    FeatureContract,
+    attach_kfp_dataset_lineage,
+    get_or_create_feature_group,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -98,14 +103,51 @@ def preprocess(
     val_df = df.iloc[train_end:val_end].reset_index(drop=True)
     test_df = df.iloc[val_end:].reset_index(drop=True)
 
-    for artifact, frame in (
-        (train_dataset, train_df),
-        (val_dataset, val_df),
-        (test_dataset, test_df),
+    for split_name, (artifact, frame) in (
+        ("train", (train_dataset, train_df)),
+        ("val", (val_dataset, val_df)),
+        ("test", (test_dataset, test_df)),
     ):
         out_path = pathlib.Path(artifact.path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         frame.to_parquet(out_path, index=False)
+
+    # Stamp GOV-01 & GOV-02 Feature Store + BigQuery lineage metadata onto KFP Dataset artifacts
+    resolved_general_cfg = dict(general_cfg)
+    resolved_prep = dict(prep_cfg)
+    resolved_prep["source_bq_table"] = source_table
+    resolved_general_cfg["preprocessing"] = resolved_prep
+    if "feature_store" in general_cfg and isinstance(general_cfg["feature_store"], dict):
+        resolved_fs = dict(general_cfg["feature_store"])
+        if "source_bq_table" in resolved_fs and isinstance(resolved_fs["source_bq_table"], str):
+            resolved_fs["source_bq_table"] = resolved_fs["source_bq_table"].format(
+                project_id=gcp_cfg.project_id,
+                bq_dataset_id=gcp_cfg.bq_dataset_id,
+            )
+        resolved_general_cfg["feature_store"] = resolved_fs
+
+    contract = FeatureContract.from_general_config(
+        resolved_general_cfg,
+        default_project_id=gcp_cfg.project_id,
+        default_dataset_id=gcp_cfg.bq_dataset_id,
+    )
+    if contract.register_feature_group_on_run:
+        get_or_create_feature_group(
+            contract=contract,
+            project_id=gcp_cfg.project_id,
+            region=gcp_cfg.region,
+        )
+    for split_name, (artifact, frame) in (
+        ("train", (train_dataset, train_df)),
+        ("val", (val_dataset, val_df)),
+        ("test", (test_dataset, test_df)),
+    ):
+        attach_kfp_dataset_lineage(
+            kfp_dataset=artifact,
+            contract=contract,
+            row_count=len(frame),
+            extra_metadata={"split": split_name},
+        )
 
     baseline_uri = (
         baseline_table if baseline_table.startswith("bq://") else f"bq://{baseline_table}"
