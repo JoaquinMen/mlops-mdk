@@ -403,3 +403,30 @@ def test_champion_challenger_blessing_gate_cold_start_promotion_and_regression(t
         )
     assert blessed_promote_file.read_text() == "true"
     _ = json, joblib
+
+    # 4. Also verify Random Forest composable train slot (templates/training/random_forest_sklearn/component.py)
+    from templates.training.random_forest_sklearn.component import train as rf_train
+
+    rf_dir = tmp_path / "rf_model_dir"
+    rf_art = _make_fake_kfp_artifact(rf_dir)
+    rf_metrics = _make_fake_kfp_artifact(tmp_path / "rf_metrics.json")
+    rf_gen_cfg = tmp_path / "rf_config.yml"
+    rf_cfg_data = yaml.safe_load(pathlib.Path(gen_cfg).read_text())
+    rf_cfg_data["training"]["hyperparameters"] = {
+        "n_estimators": 20,
+        "max_depth": 4,
+        "random_state": 42,
+    }
+    rf_gen_cfg.write_text(yaml.safe_dump(rf_cfg_data))
+    rf_train.python_func(
+        gcp_config_filename=gcp_cfg,
+        pipeline_config_filename=pipe_cfg,
+        general_config_filename=str(rf_gen_cfg),
+        train_dataset=train_art,
+        val_dataset=val_art,
+        trained_model=rf_art,
+        train_metrics=rf_metrics,
+    )
+    assert (rf_dir / "model.joblib").is_file()
+    assert "val_roc_auc" in rf_metrics.metadata
+

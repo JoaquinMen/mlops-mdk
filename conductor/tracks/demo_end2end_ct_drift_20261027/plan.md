@@ -30,18 +30,19 @@
 - [x] Task: Conductor - User Manual Verification 'Phase 3: Terraform Lite + Continuous Training Infrastructure & Cloud Run Submission Service' (Automated Phase Checkpoint Passed; Live GCP HITL Gate deferred to Phase 5)
 
 ## Phase 4: Logistics Shipment Delay Data/Drift Generators, GitOps CI/CD & Documentation
-- [x] Task: Implement Synthetic Shipment Delay Generator, `mdk seed-data`, `mdk simulate-drift`, GitHub Actions & `README.md` 1f06d66
-    - [x] Write failing unit & offline E2E tests for `src/mdk/demo/shipment_generator.py` (baseline vs. winter-storm drift distribution shift), `mdk seed-data`, `mdk simulate-drift`, and end-to-end Challenger v2 promotion over Champion v1 on drifted data
-    - [x] Implement `src/mdk/demo/shipment_generator.py`, `src/mdk/cli/{seed_data.py,simulate_drift.py}`, `.github/workflows/{validate_templates.yml,build_and_deploy_pipelines.yml}`, and `README.md` (including Batch, Streaming `Dataflow RunInference`, and BYOC authoring contracts)
+- [x] Task: Implement Synthetic Shipment Delay Generator, Demo Simulation Scripts, GitHub Actions & `README.md` 1f06d66 fd1a66e 59c70c4
+    - [x] Write failing unit & offline E2E tests for `scripts/shipment_generator.py` (baseline vs. winter-storm drift distribution shift), `scripts/seed_data.py`, `scripts/predict_endpoint.py`, `scripts/simulate_drift.py`, and end-to-end Challenger v2 promotion over Champion v1 on drifted data
+    - [x] Implement `scripts/{shipment_generator.py,seed_data.py,predict_endpoint.py,simulate_drift.py}`, `.github/workflows/{validate_templates.yml,build_and_deploy_pipelines.yml,retrain_and_challenge.yml}`, `README.md`, and `README_RANDOM_FOREST_DEMO.md`
     - [x] Run full repository test suite (`>80%` coverage), `ruff check`, `mypy`, and security audit review
 - [x] Task: Conductor - User Manual Verification 'Phase 4: Logistics Shipment Delay Data/Drift Generators, GitOps CI/CD & Documentation' (Automated Phase Checkpoint Passed; Live GCP HITL Gate deferred to Phase 5)
 
-## Phase 5: Live GCP Provisioning & End-to-End Continuous Training Drift Verification
-- [x] Task: Execute 4-Command Turnkey GCP Demo & Closed-Loop Drift Verification on Project `fedex-mlops`
+## Phase 5: Live GCP Provisioning, End-to-End Continuous Training Drift Verification & Post-Demo Enhancements
+- [x] Task: Execute Turnkey GCP Demo, Closed-Loop Drift Verification & One-Click GitHub Retrain on Project `fedex-mlops` 2c49bf4 102fe1b 6e18e8e
     - [x] Obtain explicit user authorization before enabling GCP APIs, applying IAM bindings, and deploying Terraform resources (`gcloud` safety protocol)
-    - [x] Run `mdk infra up --model shipment_delay_demo --env dev --project fedex-mlops --region us-central1` and verify `models/shipment_delay_demo/state/dev.yml` + `cloud-resources.yaml`
-    - [x] Run `mdk seed-data --model shipment_delay_demo --env dev` and `mdk run shipment_delay_demo --env dev`, verifying Cloud Build images, `PipelineJobSchedule` cron, `champion` registration, and live HTTP 200 prediction on `shipment-delay-endpoint`
-    - [x] Run `mdk simulate-drift --model shipment_delay_demo --env dev` and verify Model Monitoring v2 -> Cloud Monitoring AlertPolicy -> Pub/Sub -> Cloud Run `ct-submission-service` -> automated Retraining `PipelineJob` (`mdk-e2e-continuous-training-pipeline-20261027233501`) -> `champion` v3 promotion (`ROC-AUC 0.93653` vs stale Champion `0.38567`)
+    - [x] Run `mdk infra up --model shipment_delay_demo --env dev --project fedex-mlops --region us-central1` and verify `models/shipment_delay_demo/state/dev.yml` + `cloud-resources.yaml` + Workload Identity Federation (`github-actions-dev-pool` / `github-oidc`)
+    - [x] Run `uv run python scripts/seed_data.py --model shipment_delay_demo --env dev` and `uv run mdk run shipment_delay_demo --env dev`, verifying Cloud Build images, `PipelineJobSchedule` cron, `champion` registration, and live HTTP 200 prediction on `shipment-delay-endpoint` via `uv run python scripts/predict_endpoint.py`
+    - [x] Run `uv run python scripts/simulate_drift.py --model shipment_delay_demo --env dev` and verify Model Monitoring v2 -> Cloud Monitoring AlertPolicy -> Pub/Sub -> Cloud Run `ct-submission-service` -> automated Retraining `PipelineJob` (`mdk-e2e-continuous-training-pipeline-20261027233501`) -> `champion` v3 promotion (`ROC-AUC 0.93653` vs stale Champion `0.38567`)
+    - [x] Add `.github/workflows/retrain_and_challenge.yml` (`mdk run --skip-image-build` + `$GITHUB_STEP_SUMMARY`) and upgrade local `.venv`, `pyproject.toml`, `uv.lock`, and CI/CD workflows to Python 3.12 (`>=3.12,<3.14`)
 - [x] Task: Conductor - User Manual Verification 'Phase 5: Live GCP Provisioning & End-to-End Continuous Training Drift Verification' (Verified end-to-end on live GCP project `fedex-mlops`)
 
 ---

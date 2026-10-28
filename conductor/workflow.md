@@ -26,8 +26,8 @@ At the end of each phase:
 1. Verify every code file modified in the phase has corresponding unit/integration tests.
 2. Run the automated verification suite:
    ```bash
-   CI=true uv run pytest --cov=src/mdk --cov=templates --cov=services --cov-report=term-missing
-   uv run ruff check src templates services tests
+   CI=true uv run pytest --cov=mdk --cov=templates --cov=services --cov=scripts --cov-report=term-missing
+   uv run ruff check src templates services scripts tests
    ```
 3. Record phase verification checkpoints in `plan.md` with git notes.
 4. Before executing live cloud mutations (enabling GCP APIs, applying IAM bindings, or deploying cloud resources), pause and request explicit user confirmation with an actionable manual/cloud verification runbook.
@@ -48,7 +48,7 @@ uv run mdk validate --model shipment_delay_demo
 
 ### Pre-Commit Quality Gate
 ```bash
-uv run ruff check src templates services tests
-uv run mypy src/mdk/util/framework.py src/mdk/cli/validate.py services/ct_submission_service/main.py
-CI=true uv run pytest --cov=src/mdk --cov=templates --cov=services --cov-report=term-missing
+uv run ruff check src templates services scripts tests
+uv run mypy src/mdk/util/framework.py src/mdk/cli/validate.py services/ct_submission_service/main.py scripts
+CI=true uv run pytest --cov=mdk --cov=templates --cov=services --cov=scripts --cov-report=term-missing
 ```

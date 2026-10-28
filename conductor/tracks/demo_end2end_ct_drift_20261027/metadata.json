@@ -4,6 +4,6 @@
   "type": "feature",
   "status": "completed",
   "created_at": "2026-10-27T18:36:40Z",
-  "updated_at": "2026-10-28T00:02:00Z",
-  "description": "Implement the agnostic MLOps template framework on MDK-Lightweight with a single KFP v2 pipeline, config-only Shipment Delay model instance, Champion/Challenger governance, and Dual-Trigger Continuous Training (Cron + Drift)."
+  "updated_at": "2026-10-28T20:00:00Z",
+  "description": "Implement the agnostic MLOps template framework on MDK-Lightweight with a single KFP v2 pipeline, config-only Shipment Delay model instance, Champion/Challenger governance, Dual-Trigger Continuous Training (Cron + Drift), standalone demo scripts, and one-click GitHub Actions Retrain & Challenge via WIF."
 }

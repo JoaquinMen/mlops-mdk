@@ -43,10 +43,11 @@ For the showcase demonstration, `templates/pipelines/` must contain **strictly o
 - `services/ct_submission_service/`: FastAPI Cloud Run service decoding Pub/Sub push notifications, ignoring payloads with non-empty `job_error`, extracting `<MONITOR_ID>` from `model_monitoring_job_name` (or Cloud Monitoring incident labels), checking active/recent `PipelineJob` runs within `CT_COOLDOWN_MINUTES`, and submitting a Vertex AI `PipelineJob` (`pipeline_trigger_source=drift_alert`).
 - `mdk infra up / destroy`: Automates state bucket bootstrap, `ct-submission-service` Cloud Build, two-pass IAM apply, and `models/<model>/state/<env>.yml` generation.
 
-### FR-6: Logistics Shipment Delay Demo CLI & GitOps Workflows
-- `mdk seed-data`: Generates 25,000 realistic Logistics Shipment records and loads `shipment_delays_train` and `shipment_delays_baseline` into BigQuery.
-- `mdk simulate-drift`: Injects winter-storm hub congestion shift into `shipment_delays_train`, sends live online prediction requests to `shipment-delay-endpoint`, writes `shipment_serving_window` to BigQuery, and runs an immediate on-demand `ModelMonitoringJob` to trigger closed-loop retraining in ~90 seconds.
-- `.github/workflows/` & `README.md`: CI validation workflow, CD build/deploy workflow, 4-command demo runbook, and client plug-in authoring contracts for Batch (`vertex_batch_predict`), Streaming (`Dataflow RunInference`), and BYOC preprocessing.
+### FR-6: Standalone Logistics Shipment Delay Demo Scripts & GitOps Workflows
+- `scripts/seed_data.py` & `scripts/shipment_generator.py`: Generates 25,000 realistic Logistics Shipment records and loads `shipment_delays_train` and `shipment_delays_baseline` into BigQuery while keeping `src/mdk/` 100% domain-agnostic.
+- `scripts/predict_endpoint.py`: Sends live synthetic inference requests (`normal`, `storm`, `spot_longhaul`) to `shipment-delay-endpoint` and prints predicted delay probabilities and latency.
+- `scripts/simulate_drift.py`: Injects winter-storm hub congestion shift into `shipment_delays_train`, sends live online prediction requests to `shipment-delay-endpoint`, writes `shipment_serving_window` to BigQuery, and runs an immediate on-demand `ModelMonitoringJob` to trigger closed-loop retraining in ~90 seconds.
+- `.github/workflows/` & `README.md`: CI validation workflow (`validate_templates.yml`), CD build/deploy workflow (`build_and_deploy_pipelines.yml`), one-click **Retrain & Challenge Champion Model** workflow (`retrain_and_challenge.yml` with keyless Workload Identity Federation and `mdk run --skip-image-build`), Random Forest template walkthrough (`README_RANDOM_FOREST_DEMO.md`), and client plug-in authoring contracts for Batch (`vertex_batch_predict`), Streaming (`Dataflow RunInference`), and BYOC preprocessing.
 
 ---
 
