@@ -43,7 +43,7 @@ def write_monitor_retraining_config(
     region: str,
     environment: str,
     model_dir: str,
-    pipeline_name: str = "shipment_delay_e2e",
+    pipeline_name: str,
 ) -> str:
     """Uploads `retraining_config.yml` keyed directly by `monitor-<MONITOR_ID>` on GCS.
 

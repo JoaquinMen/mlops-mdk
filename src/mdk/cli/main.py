@@ -63,7 +63,7 @@ def parseCommandLine(argv: list[str]) -> argparse.Namespace:
     # 1. mdk init <model_name>
     parser_init = subparsers.add_parser(
         "init",
-        help="Scaffold a new config-only model instance under models/<model_name>/.",
+        help="Create a config-only model under models/<model_name>/ from a pipeline template scaffold or an existing model.",
     )
     parser_init.set_defaults(func=mdk.cli.init.init)
     parser_init.add_argument(
@@ -76,14 +76,25 @@ def parseCommandLine(argv: list[str]) -> argparse.Namespace:
         default=False,
         help="Overwrite existing config files if present.",
     )
-    parser_init.add_argument(
+    init_source = parser_init.add_mutually_exclusive_group()
+    init_source.add_argument(
         "--from",
         dest="from_model",
         metavar="EXISTING_MODEL",
         default=None,
         help=(
-            "Clone a ready-to-run model (configs + GCP state) from models/<EXISTING_MODEL>/, assigning unique "
-            "pipeline, Model Registry, Endpoint, Model Monitor & Experiment names."
+            "Clone a ready-to-run model (configs + GCP state) from models/<EXISTING_MODEL>/, re-rooting its "
+            "pipeline, Model Registry, Endpoint, Model Monitor & Experiment names on the new model name."
+        ),
+    )
+    init_source.add_argument(
+        "--pipeline",
+        dest="pipeline",
+        metavar="PIPELINE_TEMPLATE",
+        default=None,
+        help=(
+            "Pipeline template under templates/pipelines/ whose scaffold/ provides the default config "
+            "(optional when only one template ships a scaffold)."
         ),
     )
 
@@ -135,7 +146,7 @@ def parseCommandLine(argv: list[str]) -> argparse.Namespace:
         "pipeline_name",
         nargs="?",
         default=None,
-        help="Model folder name (e.g. shipment_delay_demo) or pipeline key.",
+        help="Model folder name under models/ or a pipeline key.",
     )
     parser_run.add_argument(
         "--environment",
@@ -192,8 +203,8 @@ def parseCommandLine(argv: list[str]) -> argparse.Namespace:
     parser_infra.add_argument(
         "--model",
         "-m",
-        default="shipment_delay_demo",
-        help="Model instance whose state/<env>.yml will be populated.",
+        default=None,
+        help="Model whose state/<env>.yml is written (defaults to the only model under models/).",
     )
     parser_infra.add_argument(
         "--environment",

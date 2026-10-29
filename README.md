@@ -48,7 +48,7 @@ flowchart TB
 ```
 
 ### Core Architectural Invariants
-1. **Strictly One Canonical Kubeflow Pipeline**: `templates/pipelines/e2e_ct_pipeline/pipeline.py` dynamically loads whichever slot components are bound in `models/<model>/config/pipeline_config.yml`.
+1. **Pipeline Templates Own Their Contract & Defaults**: The showcase ships one canonical pipeline (`templates/pipelines/e2e_ct_pipeline/pipeline.py`) that dynamically loads whichever slot components are bound in `models/<model>/config/pipeline_config.yml`. Each pipeline template declares its own `SLOT_CONTRACTS` (enforced by `mdk validate`) and ships a `scaffold/` (default model config copied by `mdk init`), so clients can rename or add pipelines without touching `src/mdk/`. A CI guardrail test keeps `src/mdk/` free of template, model, pipeline, and image names.
 2. **Zero Code Duplication (`models/<name>/`)**: Model instances contain **only YAML** (`config/pipeline_config.yml`, `config/config.yml`, and Terraform-populated `state/<env>.yml`). Compiled KFP v2 IR specs are isolated inside gitignored `models/<name>/.build/`.
 3. **Training-Serving Skew Immunity**: `xgboost_sklearn` fits a single `sklearn.pipeline.Pipeline([ColumnTransformer, XGBClassifier])` strictly on the chronological `train` split and serializes `model.joblib` for both evaluation and FastAPI online serving.
 4. **Single-Project MDK Lite Governance**: Uses native **Vertex AI Model Registry** version aliases (`champion`, `challenger`) via `AliasModelStrategy`—zero Cloud SQL Enterprise Model Registry overhead.
@@ -65,7 +65,7 @@ fedex-mlops/
 ├── pyproject.toml                         # Root uv workspace & mdk CLI console script
 ├── infra/terraform-lite/                  # Single-project MDK Lite + Continuous Training IaC
 ├── services/ct_submission_service/        # Hardened Cloud Run Pub/Sub -> PipelineJob webhook
-├── src/mdk/                               # Agnostic MDK-Lightweight SDK & CLI (init/list/validate/infra/run)
+├── src/mdk/                               # Agnostic MDK-Lightweight SDK & CLI (init/list/rm/validate/infra/run)
 ├── scripts/                               # Interactive Client Demo Utilities
 │   ├── shipment_generator.py              # Baseline & winter-storm synthetic shipment generator
 │   ├── seed_data.py                       # Seeds baseline BigQuery training & feature tables
@@ -80,12 +80,16 @@ fedex-mlops/
 │   ├── evaluation/champion_challenger/    # Champion vs Challenger ROC-AUC blessing gate
 │   ├── serving/vertex_online_endpoint/    # Vertex Model Registry champion upload & Endpoint deploy
 │   ├── monitoring/vertex_drift_monitor/   # Vertex Model Monitoring v2 + GCS retraining registration
-│   └── pipelines/e2e_ct_pipeline/         # Strictly ONE canonical 5-slot Kubeflow Pipeline
+│   └── pipelines/e2e_ct_pipeline/         # Canonical 5-slot Kubeflow Pipeline template
+│       ├── pipeline.py                    # KFP DAG + SLOT_CONTRACTS (enforced by `mdk validate`)
+│       └── scaffold/                      # Default model config copied by `mdk init`
 └── models/
-    └── shipment_delay_demo/               # Config-only Logistics Shipment Delay demo model
-        └── config/
-            ├── pipeline_config.yml        # Slot bindings & container artifacts
-            └── config.yml                 # Features, hyperparameters, blessing & drift thresholds
+    ├── shipment_delay_demo/               # Config-only Logistics Shipment Delay demo model (XGBoost)
+    │   ├── config/
+    │   │   ├── pipeline_config.yml        # Slot bindings & container artifacts
+    │   │   └── config.yml                 # Features, hyperparameters, blessing & drift thresholds
+    │   └── state/dev.yml                  # GCP bindings exported by `mdk infra up`
+    └── shipment_delay_rf/                 # Random Forest variant (`mdk init --from` + 1-line slot swap)
 ```
 
 ---
@@ -154,13 +158,14 @@ Scaffold a new config-only model instance in seconds:
 # Option A: clone a ready-to-run model from an existing one (configs + GCP state, unique resource names)
 uv run mdk init customs_clearance_eta --from shipment_delay_demo
 
-# Option B: start from a blank skeleton bound to the shared templates/ catalog
-uv run mdk init customs_clearance_eta
+# Option B: copy the scaffold shipped by a pipeline template
+#           (--pipeline is optional while only one template ships a scaffold)
+uv run mdk init customs_clearance_eta --pipeline e2e_ct_pipeline
 
 uv run mdk validate --model customs_clearance_eta
 ```
 
-`--from` copies `config/` and `state/<env>.yml` from the source model and assigns dedicated names to everything that must not collide: the pipeline key (`<model>_e2e`), Vertex AI Model Registry model (`<model-kebab>-predictor`), Endpoint (`<model-kebab>-endpoint`), Model Monitor and drift job, drift-retraining target, and Vertex AI Experiment (`<model-kebab>-<env>`). Without `--from`, `mdk init` creates `models/customs_clearance_eta/config/{pipeline_config.yml,config.yml}` pointing to the shared `templates/` catalog without duplicating a single line of Python.
+`--from` copies `config/` and `state/<env>.yml` from the source model and re-roots every identifier that must not collide on the new model name, keeping the source's own naming: pipeline keys and the drift-retraining target (`shipment_delay_e2e` → `customs_clearance_eta_e2e`), Vertex AI Model Registry model, Endpoint (`shipment-delay-endpoint` → `customs-clearance-eta-endpoint`), Model Monitor and drift job, and Vertex AI Experiment. Without `--from`, `mdk init` copies `templates/pipelines/<template>/scaffold/` into `models/customs_clearance_eta/config/`, filling the `${model_name}` / `${model_name_kebab}` placeholders and keeping the scaffold's comments and `TODO` markers. `src/mdk/` itself hardcodes no template paths, pipeline keys, or image names.
 
 To remove a model's local configuration (for example, to reset a live demo):
 
@@ -176,7 +181,7 @@ uv run mdk rm customs_clearance_eta        # asks for confirmation (pass --yes i
 
 ## Extending the Template Catalog: Plug-In Contracts
 
-Every module in `templates/<slot>/<template_name>/component.py` implements its slot's standardized KFP v2 signature (enforced offline by `mdk validate`), allowing clients to swap slots in `pipeline_config.yml` **without editing `e2e_ct_pipeline/pipeline.py`**.
+Every module in `templates/<slot>/<template_name>/component.py` implements the slot signature declared in its pipeline template's `SLOT_CONTRACTS` (enforced offline by `mdk validate`), allowing clients to swap slots in `pipeline_config.yml` **without editing `e2e_ct_pipeline/pipeline.py`**. The table below is the contract declared by `templates/pipelines/e2e_ct_pipeline/pipeline.py`:
 
 | Slot | Required Input Parameters | Required Output Artifacts |
 | :--- | :--- | :--- |
@@ -231,9 +236,10 @@ images:
   standard:
     artifact: standard:latest
     build_config_dir: templates/images/standard
+    component_image: true      # Can run MDK slot components (kfp executor under /app/.venv)
   pytorch_gpu:
     artifact: pytorch-gpu-trainer:latest
-    build_config_dir: templates/images/pytorch_gpu
+    build_config_dir: templates/images/pytorch_gpu   # Launched by the train slot via CustomJob
 
 components:
   train:
@@ -241,3 +247,33 @@ components:
     module_path: templates/training/byoc_vertex_custom_job/component.py
     image_artifact: standard:latest
 ```
+
+> **Component images**: a slot component can only run on an image flagged `component_image: true` under `images:` (it must provide `/app/.venv/bin/python` with `kfp`), unless the component declares explicit `container_specs`. `mdk run` and `mdk validate` fail fast otherwise, and the image names themselves are free to change.
+
+### 4. Adding a New Pipeline Template (e.g. Batch Scoring)
+Pipeline templates own their slot contract and default model config, so adding a new pipeline shape requires **zero changes to `src/mdk/`**:
+
+```text
+templates/pipelines/batch_scoring/
+├── pipeline.py      # @dsl.pipeline wiring + SLOT_CONTRACTS literal
+└── scaffold/        # Default model config for `mdk init --pipeline batch_scoring`
+    ├── pipeline_config.yml
+    └── config.yml
+```
+
+```python
+# templates/pipelines/batch_scoring/pipeline.py (must stay a literal: `mdk validate` parses it without importing)
+SLOT_CONTRACTS: dict[str, set[str]] = {
+    "preprocess": {"gcp_config_filename", "pipeline_config_filename", "general_config_filename", "test_dataset"},
+    "batch_predict": {"gcp_config_filename", "general_config_filename", "scoring_dataset", "predictions"},
+}
+```
+
+Scaffold files may use `${model_name}` and `${model_name_kebab}` placeholders (for example `pipelines: { ${model_name}_nightly_scoring: ... }`). Then:
+
+```bash
+uv run mdk init churn_scoring --pipeline batch_scoring
+uv run mdk validate --model churn_scoring   # enforces batch_scoring's own SLOT_CONTRACTS
+```
+
+CI initializes a model from every `scaffold/` and validates it, so a scaffold that drifts from its templates fails the build.

@@ -1,0 +1,55 @@
+# Default `pipeline_config.yml` for models bound to the `e2e_ct_pipeline` template.
+# Copied by `mdk init <model_name> [--pipeline e2e_ct_pipeline]`, which fills in the model-name placeholders.
+# Swap any slot by pointing its `module_path` at another module under templates/<slot>/.
+lite: true
+
+images:
+  standard:
+    artifact: standard:latest
+    build_config_dir: templates/images/standard
+    component_image: true  # Runs MDK slot components (kfp executor under /app/.venv)
+  serving:
+    artifact: tabular-serving:latest
+    build_config_dir: templates/images/serving
+
+pipelines:
+  ${model_name}_e2e:
+    description: End-to-end training, Champion/Challenger gate, online serving & drift CT for ${model_name}
+    function: pipeline
+    module_path: templates/pipelines/e2e_ct_pipeline/pipeline.py
+
+components:
+  preprocess:
+    function: preprocess
+    module_path: templates/preprocessing/bq_tabular/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 8G
+
+  train:
+    function: train
+    module_path: templates/training/xgboost_sklearn/component.py
+    image_artifact: standard:latest
+    cpu: "4"
+    mem: 16G
+
+  evaluate:
+    function: evaluate
+    module_path: templates/evaluation/champion_challenger/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 8G
+
+  serve:
+    function: serve
+    module_path: templates/serving/vertex_online_endpoint/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 4G
+
+  monitor:
+    function: monitor
+    module_path: templates/monitoring/vertex_drift_monitor/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 4G

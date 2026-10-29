@@ -25,7 +25,7 @@ flowchart LR
     end
 
     subgraph Reused["100% Unchanged Framework & Live GCP CT Plane"]
-        Pipe["templates/pipelines/e2e_ct_pipeline/pipeline.py<br/>(Strictly 1 KFP Pipeline)"]
+        Pipe["templates/pipelines/e2e_ct_pipeline/pipeline.py<br/>(Shared Pipeline Template)"]
         OtherSlots["preprocess (bq_tabular)<br/>evaluate (champion_challenger)<br/>serve (vertex_online_endpoint)<br/>monitor (vertex_drift_monitor)"]
         CT["Pub/Sub + Cloud Run ct-submission-service<br/>+ Cloud Monitoring Drift AlertPolicy"]
     end

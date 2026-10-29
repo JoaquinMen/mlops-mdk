@@ -3,3 +3,4 @@
 All feature, infrastructure, and refactoring tracks managed by Conductor are registered below.
 
 - [x] **Track: demo-end2end-ct-drift** (Link: [./tracks/demo_end2end_ct_drift_20261027/](./tracks/demo_end2end_ct_drift_20261027/))
+- [x] **Track: template-agnostic-cli** (Link: [./tracks/template_agnostic_cli_20261029/](./tracks/template_agnostic_cli_20261029/))

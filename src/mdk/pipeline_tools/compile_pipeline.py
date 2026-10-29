@@ -35,7 +35,6 @@ import mdk.util.framework
 logger = logging.getLogger(__name__)
 
 ImageName = collections.namedtuple("ImageName", ["base", "hash", "tag"])
-STANDARD_IMAGE_ARTIFACT = "standard:latest"
 
 
 def main() -> None:
@@ -126,16 +125,17 @@ def compileAllComponents(
     output_dir: pathlib.Path | None = None,
 ) -> None:
     """Compiles every slot component in `pipeline_config.yml` and post-processes container specs."""
+    component_images = set(mdk.util.framework.get_component_image_artifacts(config))
     for component_name, component_config in config.get("components", {}).items():
         if component_config.get("is_user_defined", False):
             continue
-        if (component_config["image_artifact"] != STANDARD_IMAGE_ARTIFACT) and (
-            "container_specs" not in component_config
-        ):
+        image_artifact = component_config.get("image_artifact")
+        if image_artifact not in component_images and "container_specs" not in component_config:
             raise ValueError(
-                f"Error in {mdk.util.framework.PIPELINE_CONFIG_BASENAME}: "
-                f"{component_name}: '{component_config['image_artifact']}' is not "
-                f"{STANDARD_IMAGE_ARTIFACT}; 'container_specs' must be provided."
+                f"Error in {mdk.util.framework.PIPELINE_CONFIG_BASENAME}: {component_name}: image_artifact "
+                f"'{image_artifact}' is not an image flagged `{mdk.util.framework.COMPONENT_IMAGE_FLAG}: true` "
+                f"under 'images' (component images: {sorted(component_images) or 'none'}); "
+                "flag the image or provide 'container_specs'."
             )
 
         component_module_path = component_config["module_path"]
@@ -226,8 +226,8 @@ def _postprocess(
     if command[0] == "python3":
         command[0] = "/app/.venv/bin/python"
     elif command[0] == "sh" and any("kfp.dsl.executor_main" in str(part) for part in command):
-        # KFP base_image lightweight mode wraps executor_main in sh -c;
-        # standard:latest pre-installs kfp and mounts /app, so invoke executor_main directly.
+        # KFP base_image lightweight mode wraps executor_main in sh -c; component images
+        # (`component_image: true`) pre-install kfp under /app/.venv, so invoke executor_main directly.
         container["command"] = ["/app/.venv/bin/python", "-m", "kfp.dsl.executor_main"]
     else:
         raise RuntimeError(

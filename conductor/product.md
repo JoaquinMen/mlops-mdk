@@ -11,7 +11,7 @@ Build a client-extensible, model-agnostic MLOps monorepo on Google Cloud powered
 ## Core Capabilities
 1. **Composable Slot-Based Template Catalog (`templates/`)**:
    - Standardized KFP v2 component slots (`preprocess`, `train`, `evaluate`, `serve`, `monitor`) verified offline via `mdk validate`.
-   - Strictly **one** Kubeflow Pipeline (`templates/pipelines/e2e_ct_pipeline/pipeline.py`) dynamically binding slot modules from `pipeline_config.yml`.
+   - Pipeline templates own their contract and defaults: the showcase ships one Kubeflow Pipeline (`templates/pipelines/e2e_ct_pipeline/pipeline.py`) that binds slot modules from `pipeline_config.yml`, declares its `SLOT_CONTRACTS`, and ships a `scaffold/` for `mdk init`. Clients can rename or add pipeline templates without touching `src/mdk/`.
 2. **Config-Only Model Instances (`models/<model_name>/`)**:
    - Zero Python or `.jinja`/Copier boilerplate per model.
    - `mdk init <name> --from <existing_model>` clones a ready-to-run instance (configs + GCP state) with unique pipeline, Model Registry, Endpoint, Model Monitor, and Experiment names; `mdk rm <name>` removes local model configs without touching cloud resources.

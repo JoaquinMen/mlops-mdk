@@ -27,7 +27,7 @@ import yaml
 
 from mdk.config import GCPConfig
 from mdk.pipeline_tools.build_images import build_and_push_image
-from mdk.util.framework import ModelPaths, get_repo_root
+from mdk.util.framework import ModelPaths, discover_models, get_repo_root
 
 logger = logging.getLogger(__name__)
 
@@ -139,9 +139,22 @@ def _run_tf(tf_dir: pathlib.Path, args: list[str], capture_json: bool = False) -
     return result.stdout or ""
 
 
+def resolve_infra_model(model: str | None, models_root: pathlib.Path | None = None) -> str:
+    """Returns the model whose state `mdk infra up` writes: explicit `--model`, or the only configured model."""
+    if model:
+        return model
+    models = discover_models(models_root)
+    if len(models) == 1:
+        return next(iter(models))
+    raise ValueError(
+        "Specify --model <model_name> for `mdk infra up` "
+        f"(found {len(models)} configured models under models/: {sorted(models)})."
+    )
+
+
 def infra(
     action: str,
-    model: str = "shipment_delay_demo",
+    model: str | None = None,
     environment: str = "dev",
     project: str | None = None,
     region: str = "us-central1",
@@ -153,6 +166,8 @@ def infra(
     tf_dir = repo_root / "infra" / "terraform-lite"
     if not tf_dir.is_dir():
         raise FileNotFoundError(f"Terraform directory not found: {tf_dir}")
+    # Fail fast (before any Terraform call) when the target model is ambiguous.
+    target_model = resolve_infra_model(model, repo_root / "models") if action != "destroy" else ""
 
     project_id = _resolve_project_id(project)
     approve_flags = ["-auto-approve"] if auto_approve else []
@@ -223,13 +238,13 @@ def infra(
         "pipeline_staging_dir": _out("pipeline_staging_dir"),
         "artifact_registry_repo": _out("artifact_registry_repo", ar_docker_repo),
         "kfp_artifact_registry_repo": _out("kfp_artifact_registry_repo"),
-        "experiment_name": f"{model.replace('_', '-')}-{environment}",
+        "experiment_name": f"{target_model.replace('_', '-')}-{environment}",
         "deployment_environment": environment,
         "retrain_notification_channel": _out("retrain_notification_channel"),
     }
     validated = GCPConfig.model_validate(state_dict)
 
-    paths = ModelPaths(repo_root / "models" / model)
+    paths = ModelPaths(repo_root / "models" / target_model)
     state_path = paths.state_dir / f"{environment}.yml"
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(

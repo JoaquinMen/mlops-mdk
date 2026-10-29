@@ -12,7 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Validate config-only `models/<name>/` instances and Slot I/O contracts in `templates/`."""
+"""Validate config-only `models/<name>/` instances against the slot contracts owned by `templates/`.
+
+Each pipeline template declares the slots it needs (and their I/O parameters) in a literal
+`SLOT_CONTRACTS` dict inside its pipeline module. `mdk validate` enforces the union of the contracts of
+every pipeline bound in a model's `pipeline_config.yml`, so new pipeline shapes need zero changes here.
+"""
 
 from __future__ import annotations
 
@@ -29,56 +34,6 @@ import mdk.util.framework
 from mdk.config.shared_models import ModelReferenceConfig
 
 logger = logging.getLogger(__name__)
-
-SLOT_CONTRACTS: dict[str, set[str]] = {
-    "preprocess": {
-        "gcp_config_filename",
-        "pipeline_config_filename",
-        "general_config_filename",
-        "train_dataset",
-        "val_dataset",
-        "test_dataset",
-        "baseline_dataset_uri",
-    },
-    "train": {
-        "gcp_config_filename",
-        "pipeline_config_filename",
-        "general_config_filename",
-        "train_dataset",
-        "val_dataset",
-        "trained_model",
-        "train_metrics",
-    },
-    "evaluate": {
-        "gcp_config_filename",
-        "pipeline_config_filename",
-        "general_config_filename",
-        "trained_model",
-        "test_dataset",
-        "scalar_metrics",
-        "classification_metrics",
-        "is_blessed",
-    },
-    "serve": {
-        "gcp_config_filename",
-        "pipeline_config_filename",
-        "general_config_filename",
-        "pipeline_job_name",
-        "trained_model",
-        "scalar_metrics",
-        "registered_model",
-        "serving_target",
-    },
-    "monitor": {
-        "gcp_config_filename",
-        "pipeline_config_filename",
-        "general_config_filename",
-        "serving_target",
-        "baseline_dataset_uri",
-        "monitoring_job",
-        "monitoring_schedule",
-    },
-}
 
 
 def _load_python_symbol(module_path: pathlib.Path, symbol_name: str) -> Any:
@@ -102,6 +57,31 @@ def _load_python_symbol(module_path: pathlib.Path, symbol_name: str) -> Any:
             f"Module '{module_path}' does not export expected function '{symbol_name}'."
         )
     return getattr(module, symbol_name)
+
+
+def _collect_slot_contracts(
+    pipelines: dict[str, Any],
+) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
+    """Unions the `SLOT_CONTRACTS` declared by every pipeline template bound to a model."""
+    contracts: dict[str, set[str]] = {}
+    owners: dict[str, list[str]] = {}
+    for pipe_name, pipe_entry in pipelines.items():
+        pipe_path = pathlib.Path(pipe_entry["module_path"])
+        if not pipe_path.is_file():
+            raise FileNotFoundError(f"Pipeline module not found: '{pipe_path}'")
+        declared = mdk.util.framework.read_pipeline_slot_contracts(pipe_path)
+        if declared is None:
+            logger.warning(
+                "Pipeline '%s' (%s) declares no %s; only checking that its components load and compile.",
+                pipe_name,
+                pipe_path.as_posix(),
+                mdk.util.framework.SLOT_CONTRACTS_SYMBOL,
+            )
+            continue
+        for slot_name, params in declared.items():
+            contracts.setdefault(slot_name, set()).update(params)
+            owners.setdefault(slot_name, []).append(pipe_path.as_posix())
+    return contracts, owners
 
 
 def validate_model(model_name: str) -> dict[str, Any]:
@@ -150,21 +130,25 @@ def validate_model(model_name: str) -> dict[str, Any]:
                 f"Image '{img_key}' references missing Dockerfile at '{dockerfile}'."
             )
 
-    # 4. Validate pipeline entrypoints exist in config
+    # 4. Validate pipeline entrypoints and collect the slot contracts owned by their templates
     pipelines = pipeline_cfg.get("pipelines", {})
     if not pipelines:
         raise ValueError(f"'{pipeline_cfg_path}' must declare at least one pipeline in 'pipelines'.")
+    slot_contracts, contract_owners = _collect_slot_contracts(pipelines)
 
     previous_active_model = os.environ.get(mdk.util.framework.ACTIVE_MODEL_ENV_VAR)
     os.environ[mdk.util.framework.ACTIVE_MODEL_ENV_VAR] = model_dir.as_posix()
     validated_slots: list[str] = []
     try:
-        # 5. Validate all 5 standardized Slot I/O contracts first
         components = pipeline_cfg.get("components", {})
-        for slot_name, required_params in SLOT_CONTRACTS.items():
+
+        # 5a. Slots required by the bound pipeline templates must be bound and honor their I/O contracts
+        for slot_name, required_params in slot_contracts.items():
+            owners = ", ".join(contract_owners[slot_name])
             if slot_name not in components:
                 raise ValueError(
-                    f"Model '{model_name}' is missing required slot '{slot_name}' in {pipeline_cfg_path}."
+                    f"Model '{model_name}' is missing required slot '{slot_name}' "
+                    f"(declared by {owners}) in {pipeline_cfg_path}."
                 )
             comp_entry = components[slot_name]
             comp_path = pathlib.Path(comp_entry["module_path"])
@@ -172,23 +156,26 @@ def validate_model(model_name: str) -> dict[str, Any]:
 
             kfp_obj = _load_python_symbol(comp_path, comp_fn_name)
             underlying_fn = getattr(kfp_obj, "python_func", kfp_obj)
-            sig = inspect.signature(underlying_fn)
-            actual_params = set(sig.parameters.keys())
+            actual_params = set(inspect.signature(underlying_fn).parameters.keys())
             missing_params = sorted(required_params - actual_params)
             if missing_params:
                 raise ValueError(
-                    f"Slot '{slot_name}' ({comp_path}::{comp_fn_name}) violates Slot I/O contract. "
-                    f"Missing required parameter(s): {missing_params}"
+                    f"Slot '{slot_name}' ({comp_path}::{comp_fn_name}) violates the Slot I/O contract "
+                    f"declared by {owners}. Missing required parameter(s): {missing_params}"
                 )
+            validated_slots.append(slot_name)
+
+        # 5b. Every other configured component must at least load and export its function
+        for slot_name, comp_entry in components.items():
+            if slot_name in slot_contracts:
+                continue
+            _load_python_symbol(pathlib.Path(comp_entry["module_path"]), comp_entry["function"])
             validated_slots.append(slot_name)
 
         # 6. Compile components + pipeline DAG into models/<name>/.build/ to verify KFP v2 graph wiring
         from mdk.pipeline_tools.compile_pipeline import compile_model_pipeline
 
-        for pipe_name, pipe_entry in pipelines.items():
-            pipe_path = pathlib.Path(pipe_entry["module_path"])
-            if not pipe_path.is_file():
-                raise FileNotFoundError(f"Pipeline module not found: '{pipe_path}'")
+        for pipe_name in pipelines:
             compile_model_pipeline(
                 model_dir=model_dir,
                 pipeline_name=pipe_name,

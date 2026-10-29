@@ -4,6 +4,7 @@ images:
   standard:
     artifact: standard:latest
     build_config_dir: templates/images/standard
+    component_image: true
   serving:
     artifact: tabular-serving:latest
     build_config_dir: templates/images/serving

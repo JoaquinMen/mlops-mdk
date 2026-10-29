@@ -1,8 +1,11 @@
-"""Single composable End-to-End Continuous Training Kubeflow v2 Pipeline (`e2e_ct_pipeline`).
+"""Composable End-to-End Continuous Training Kubeflow v2 Pipeline template (`e2e_ct_pipeline`).
 
-All model instances under `models/<model_name>/` share this single pipeline definition
-and dynamically bind their `preprocess`, `train`, `evaluate`, `serve`, and `monitor`
-building-block slots via `models/<model_name>/config/pipeline_config.yml`.
+Model instances under `models/<model_name>/` bind their `preprocess`, `train`, `evaluate`, `serve`,
+and `monitor` building-block slots via `models/<model_name>/config/pipeline_config.yml`.
+
+This template owns its contract and defaults (`src/mdk/` hardcodes neither):
+- `SLOT_CONTRACTS` (below) is enforced offline by `mdk validate` for every model bound to this pipeline.
+- `scaffold/` holds the default model config copied by `mdk init <model_name> --pipeline e2e_ct_pipeline`.
 """
 
 import logging
@@ -14,6 +17,58 @@ from kfp import dsl
 import mdk.util.framework
 
 logger = logging.getLogger(__name__)
+
+# Slot I/O contract owned by this pipeline template. `mdk validate` parses this literal statically
+# (without importing the module) and requires every bound slot module to accept these parameters.
+SLOT_CONTRACTS: dict[str, set[str]] = {
+    "preprocess": {
+        "gcp_config_filename",
+        "pipeline_config_filename",
+        "general_config_filename",
+        "train_dataset",
+        "val_dataset",
+        "test_dataset",
+        "baseline_dataset_uri",
+    },
+    "train": {
+        "gcp_config_filename",
+        "pipeline_config_filename",
+        "general_config_filename",
+        "train_dataset",
+        "val_dataset",
+        "trained_model",
+        "train_metrics",
+    },
+    "evaluate": {
+        "gcp_config_filename",
+        "pipeline_config_filename",
+        "general_config_filename",
+        "trained_model",
+        "test_dataset",
+        "scalar_metrics",
+        "classification_metrics",
+        "is_blessed",
+    },
+    "serve": {
+        "gcp_config_filename",
+        "pipeline_config_filename",
+        "general_config_filename",
+        "pipeline_job_name",
+        "trained_model",
+        "scalar_metrics",
+        "registered_model",
+        "serving_target",
+    },
+    "monitor": {
+        "gcp_config_filename",
+        "pipeline_config_filename",
+        "general_config_filename",
+        "serving_target",
+        "baseline_dataset_uri",
+        "monitoring_job",
+        "monitoring_schedule",
+    },
+}
 
 
 @dsl.pipeline(

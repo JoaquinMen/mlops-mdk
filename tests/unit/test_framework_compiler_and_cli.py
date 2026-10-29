@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import pathlib
+import re
+import shutil
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -126,6 +128,15 @@ import pathlib
 from kfp import dsl
 import mdk.util.framework
 
+# Slot I/O contract owned by this pipeline template (read statically by `mdk validate`).
+SLOT_CONTRACTS = {
+    "preprocess": {"gcp_config_filename", "pipeline_config_filename", "general_config_filename", "train_dataset", "val_dataset", "test_dataset", "baseline_dataset_uri"},
+    "train": {"gcp_config_filename", "pipeline_config_filename", "general_config_filename", "train_dataset", "val_dataset", "trained_model", "train_metrics"},
+    "evaluate": {"gcp_config_filename", "pipeline_config_filename", "general_config_filename", "trained_model", "test_dataset", "scalar_metrics", "classification_metrics", "is_blessed"},
+    "serve": {"gcp_config_filename", "pipeline_config_filename", "general_config_filename", "pipeline_job_name", "trained_model", "scalar_metrics", "registered_model", "serving_target"},
+    "monitor": {"gcp_config_filename", "pipeline_config_filename", "general_config_filename", "serving_target", "baseline_dataset_uri", "monitoring_job", "monitoring_schedule"},
+}
+
 @dsl.pipeline(name="test-e2e-ct-pipeline")
 def pipeline(environment: str = "dev"):
     active_model_dir = pathlib.Path(os.environ["MDK_ACTIVE_MODEL_DIR"])
@@ -158,6 +169,7 @@ def pipeline(environment: str = "dev"):
             "standard": {
                 "artifact": "standard:latest",
                 "build_config_dir": "templates/images/standard",
+                "component_image": True,
             },
             "serving": {
                 "artifact": "tabular-serving:latest",
@@ -202,6 +214,38 @@ def pipeline(environment: str = "dev"):
         },
     }
     (model_dir / "config" / "pipeline_config.yml").write_text(yaml.safe_dump(pipeline_cfg))
+
+    # Default model config owned by the pipeline template (copied by `mdk init`).
+    scaffold_dir = pipe_dir / "scaffold"
+    scaffold_dir.mkdir()
+    scaffold_pipeline_cfg = dict(pipeline_cfg)
+    scaffold_pipeline_cfg["pipelines"] = {
+        "${model_name}_e2e": {
+            "description": "Demo E2E pipeline for ${model_name}",
+            "function": "pipeline",
+            "module_path": "templates/pipelines/e2e_ct_pipeline/pipeline.py",
+        }
+    }
+    (scaffold_dir / "pipeline_config.yml").write_text(
+        "# Scaffold owned by the e2e_ct_pipeline template (copied by `mdk init`).\n"
+        + yaml.safe_dump(scaffold_pipeline_cfg, sort_keys=False)
+    )
+    (scaffold_dir / "config.yml").write_text(
+        """# Fill in every TODO before `mdk run`.
+general:
+  model_name: ${model_name_kebab}-predictor
+  model_inference_reference: champion
+
+preprocessing:
+  source_bq_table: "{project_id}.{bq_dataset_id}.TODO_training_table"
+
+model_monitoring:
+  retraining:
+    set_up_retraining: true
+    training_pipeline_name: ${model_name}_e2e
+""",
+        encoding="utf-8",
+    )
     (model_dir / "config" / "config.yml").write_text(
         yaml.safe_dump(
             {
@@ -256,8 +300,10 @@ def test_model_paths_and_isolated_build_compilation(tmp_path, monkeypatch):
     assert compiled_spec == paths.get_compiled_pipeline_path(pipeline_name)
     assert compiled_spec.exists()
 
-    # Ensure zero .yml files were written under templates/
-    template_ymls = list((tmp_path / "templates").rglob("*.yml"))
+    # Ensure zero generated .yml files were written under templates/ (hand-authored scaffolds excluded)
+    template_ymls = [
+        p for p in (tmp_path / "templates").rglob("*.yml") if "scaffold" not in p.parts
+    ]
     assert template_ymls == []
 
     spec_data = yaml.safe_load(compiled_spec.read_text())
@@ -361,14 +407,35 @@ def test_auto_retraining_writes_monitor_level_config(tmp_path):
             region="us-central1",
             environment="dev",
             model_dir="models/demo_model",
+            pipeline_name="demo_e2e",
         )
 
     assert uri == "gs://fedex-mlops-data/retraining-configs/monitor-987654321/retraining_config.yml"
     payload = uploaded[uri]
     assert payload["project_id"] == "fedex-mlops"
+    assert payload["pipeline_name"] == "demo_e2e"
     assert payload["training_pipeline_spec_uri"] == "gs://fedex-mlops-data/pipelines/demo_model/demo_e2e.yml"
     assert payload["model_dir"] == "models/demo_model"
     assert payload["parameters"]["environment"] == "dev"
+
+    # No silent demo default: callers must always say which pipeline the drift alert retrains.
+    with (
+        patch("mdk.util.storage.upload") as never_uploaded,
+        pytest.raises(TypeError, match="pipeline_name"),
+    ):
+        write_monitor_retraining_config(  # type: ignore[call-arg]
+            monitor_id="1",
+            gcs_bucket_root="gs://b",
+            pipeline_root="gs://b/staging",
+            pipeline_runner_sa="sa@p.iam.gserviceaccount.com",
+            training_pipeline_spec_uri="gs://b/pipelines/m/p.yml",
+            experiment_name="exp",
+            project_id="p",
+            region="us-central1",
+            environment="dev",
+            model_dir="models/m",
+        )
+    never_uploaded.assert_not_called()
 
 
 def test_mdk_cli_init_list_validate_and_run_flow(tmp_path, monkeypatch):
@@ -623,10 +690,11 @@ def test_mdk_init_from_existing_model_clones_ready_to_run_config(tmp_path, monke
     assert "\n\ndeployment:\n  endpoint_name: fraud-rf-endpoint\n" in gen_text
     assert 'cron_schedule: "0 2 * * 0"' in gen_text
 
-    # Shared single-project GCP bindings are inherited with a dedicated Vertex AI Experiment.
+    # Shared single-project GCP bindings are inherited; the experiment is re-rooted on the new model
+    # name while keeping the source's own naming (`demo-exp` -> `fraud-rf-exp`).
     src_state = yaml.safe_load((src_dir / "state" / "dev.yml").read_text())
     new_state = yaml.safe_load((new_dir / "state" / "dev.yml").read_text())
-    assert new_state["experiment_name"] == "fraud-rf-dev"
+    assert new_state["experiment_name"] == "fraud-rf-exp"
     assert {k: v for k, v in new_state.items() if k != "experiment_name"} == {
         k: v for k, v in src_state.items() if k != "experiment_name"
     }
@@ -714,3 +782,284 @@ def test_mdk_rm_removes_config_only_model_with_safety_guards(tmp_path, monkeypat
 
 
 
+
+
+def _write_batch_scoring_pipeline_template(root: pathlib.Path) -> None:
+    """Adds a second pipeline template with a different slot shape (preprocess + batch_predict) and its own scaffold."""
+    comp_dir = root / "templates" / "serving" / "batch_predict"
+    comp_dir.mkdir(parents=True)
+    (comp_dir / "component.py").write_text(
+        """
+from kfp import dsl
+from kfp.dsl import Artifact, Dataset, Input, Output
+import mdk.util.framework
+
+@dsl.component(target_image=mdk.util.framework.getTargetImage(__file__, "batch_predict"))
+def batch_predict(
+    gcp_config_filename: str,
+    general_config_filename: str,
+    scoring_dataset: Input[Dataset],
+    predictions: Output[Artifact],
+):
+    pass
+""".strip()
+        + "\n"
+    )
+    pipe_dir = root / "templates" / "pipelines" / "batch_scoring"
+    (pipe_dir / "scaffold").mkdir(parents=True)
+    (pipe_dir / "pipeline.py").write_text(
+        """
+import os
+import pathlib
+from kfp import dsl
+import mdk.util.framework
+
+SLOT_CONTRACTS: dict[str, set[str]] = {
+    "preprocess": {"gcp_config_filename", "pipeline_config_filename", "general_config_filename", "test_dataset"},
+    "batch_predict": {"gcp_config_filename", "general_config_filename", "scoring_dataset", "predictions"},
+}
+
+@dsl.pipeline(name="test-batch-scoring-pipeline")
+def pipeline(environment: str = "dev"):
+    paths = mdk.util.framework.ModelPaths(model_dir=pathlib.Path(os.environ["MDK_ACTIVE_MODEL_DIR"]))
+    pipe_cfg = paths.get_pipeline_config()
+    preprocess = mdk.util.framework.loadComponentSpec(pipe_cfg, "preprocess")
+    batch_predict = mdk.util.framework.loadComponentSpec(pipe_cfg, "batch_predict")
+    p_task = preprocess(gcp_config_filename=paths.get_gcp_config(environment), pipeline_config_filename=pipe_cfg, general_config_filename=paths.get_general_config())
+    batch_predict(gcp_config_filename=paths.get_gcp_config(environment), general_config_filename=paths.get_general_config(), scoring_dataset=p_task.outputs["test_dataset"])
+""".strip()
+        + "\n"
+    )
+    (pipe_dir / "scaffold" / "pipeline_config.yml").write_text(
+        """# Batch scoring scaffold: a different pipeline shape with its own base image name.
+lite: true
+images:
+  base:
+    artifact: ml-base:latest
+    build_config_dir: templates/images/standard
+    component_image: true
+pipelines:
+  ${model_name}_nightly_scoring:
+    description: Nightly batch scoring for ${model_name}
+    function: pipeline
+    module_path: templates/pipelines/batch_scoring/pipeline.py
+components:
+  preprocess:
+    function: preprocess
+    module_path: templates/preprocessing/bq_tabular/component.py
+    image_artifact: ml-base:latest
+  batch_predict:
+    function: batch_predict
+    module_path: templates/serving/batch_predict/component.py
+    image_artifact: ml-base:latest
+""",
+        encoding="utf-8",
+    )
+    (pipe_dir / "scaffold" / "config.yml").write_text(
+        "general:\n  model_name: ${model_name_kebab}-scorer\n  model_inference_reference: champion\n",
+        encoding="utf-8",
+    )
+
+
+def test_validate_enforces_contracts_declared_by_each_pipeline_template(tmp_path, monkeypatch, caplog):
+    """`mdk validate` must enforce the slot contract owned by each bound pipeline template (no fixed 5-slot shape)."""
+    monkeypatch.chdir(tmp_path)
+    _write_minimal_fixture_repo(tmp_path)
+    _write_batch_scoring_pipeline_template(tmp_path)
+
+    from mdk.cli.main import main
+    from mdk.cli.validate import validate_model
+    from mdk.util.framework import read_pipeline_slot_contracts
+
+    batch_pipeline = tmp_path / "templates" / "pipelines" / "batch_scoring" / "pipeline.py"
+    # Contracts are parsed statically: importing a KFP pipeline module would trace its DAG.
+    assert read_pipeline_slot_contracts(batch_pipeline) == {
+        "preprocess": {"gcp_config_filename", "pipeline_config_filename", "general_config_filename", "test_dataset"},
+        "batch_predict": {"gcp_config_filename", "general_config_filename", "scoring_dataset", "predictions"},
+    }
+
+    # A model bound to the batch pipeline only needs that pipeline's slots...
+    assert main(["mdk", "init", "churn_scoring", "--pipeline", "batch_scoring"]) == 0
+    report = validate_model("churn_scoring")
+    assert report["pipelines"] == ["churn_scoring_nightly_scoring"]
+    assert report["validated_slots"] == ["preprocess", "batch_predict"]
+    # ...while e2e models keep validating against the e2e contract.
+    assert validate_model("demo_model")["validated_slots"] == [
+        "preprocess",
+        "train",
+        "evaluate",
+        "serve",
+        "monitor",
+    ]
+
+    # Pipelines that declare no contract still validate (components must load and the DAG must compile).
+    legacy_dir = tmp_path / "templates" / "pipelines" / "legacy_pipeline"
+    legacy_dir.mkdir()
+    e2e_source = (tmp_path / "templates" / "pipelines" / "e2e_ct_pipeline" / "pipeline.py").read_text()
+    (legacy_dir / "pipeline.py").write_text(
+        re.sub(r"SLOT_CONTRACTS = \{.*?\n\}\n", "", e2e_source, flags=re.S)
+    )
+    legacy_model = tmp_path / "models" / "legacy_model"
+    shutil.copytree(tmp_path / "models" / "demo_model", legacy_model, ignore=shutil.ignore_patterns(".build"))
+    legacy_cfg = yaml.safe_load((legacy_model / "config" / "pipeline_config.yml").read_text())
+    legacy_cfg["pipelines"] = {
+        "legacy_e2e": {"function": "pipeline", "module_path": "templates/pipelines/legacy_pipeline/pipeline.py"}
+    }
+    (legacy_model / "config" / "pipeline_config.yml").write_text(yaml.safe_dump(legacy_cfg))
+    with caplog.at_level("WARNING"):
+        assert validate_model("legacy_model")["valid"] is True
+    assert "declares no SLOT_CONTRACTS" in caplog.text
+
+    # Contract violations name the missing parameter.
+    batch_component = tmp_path / "templates" / "serving" / "batch_predict" / "component.py"
+    batch_component.write_text(
+        batch_component.read_text().replace("    predictions: Output[Artifact],\n", "")
+    )
+    with pytest.raises(ValueError, match="predictions"):
+        validate_model("churn_scoring")
+
+    # Slots required by the pipeline template must be bound in pipeline_config.yml.
+    churn_cfg_path = tmp_path / "models" / "churn_scoring" / "config" / "pipeline_config.yml"
+    churn_cfg = yaml.safe_load(churn_cfg_path.read_text())
+    del churn_cfg["components"]["batch_predict"]
+    churn_cfg_path.write_text(yaml.safe_dump(churn_cfg))
+    with pytest.raises(ValueError, match="missing required slot 'batch_predict'.*batch_scoring"):
+        validate_model("churn_scoring")
+
+
+def test_mdk_init_scaffold_is_owned_by_pipeline_templates(tmp_path, monkeypatch):
+    """Plain `mdk init` copies the pipeline template's own scaffold; src/mdk hardcodes no slots, paths, or names."""
+    monkeypatch.chdir(tmp_path)
+    _write_minimal_fixture_repo(tmp_path)
+
+    from mdk.cli.init import init
+    from mdk.cli.main import main
+    from mdk.cli.validate import validate_model
+
+    # 1. A single scaffold in the catalog is selected automatically.
+    assert main(["mdk", "init", "fraud_model"]) == 0
+    model_dir = tmp_path / "models" / "fraud_model"
+    cfg_text = (model_dir / "config" / "config.yml").read_text()
+    pipe_text = (model_dir / "config" / "pipeline_config.yml").read_text()
+    assert list(yaml.safe_load(pipe_text)["pipelines"]) == ["fraud_model_e2e"]
+    assert "model_name: fraud-model-predictor" in cfg_text
+    assert "training_pipeline_name: fraud_model_e2e" in cfg_text
+    # Runtime placeholders are untouched and scaffold comments are preserved.
+    assert '"{project_id}.{bq_dataset_id}.TODO_training_table"' in cfg_text
+    assert cfg_text.startswith("# Fill in every TODO")
+    assert pipe_text.startswith("# Scaffold owned by the e2e_ct_pipeline template")
+    assert (model_dir / "state").is_dir()
+    assert list(model_dir.rglob("*.py")) == []
+    assert validate_model("fraud_model")["valid"] is True
+
+    # 2. With several pipeline templates, the user picks one explicitly.
+    _write_batch_scoring_pipeline_template(tmp_path)
+    with pytest.raises(ValueError, match="--pipeline"):
+        init(model_name="ambiguous_model")
+    with pytest.raises(ValueError, match="not found"):
+        init(model_name="ghost_model", pipeline="ghost_pipeline")
+    with pytest.raises(ValueError, match="either"):
+        init(model_name="both_model", from_model="demo_model", pipeline="batch_scoring")
+    with pytest.raises(SystemExit):
+        main(["mdk", "init", "both_model", "--from", "demo_model", "--pipeline", "batch_scoring"])
+    assert main(["mdk", "init", "churn_scoring", "--pipeline", "batch_scoring"]) == 0
+    churn_pipe = yaml.safe_load(
+        (tmp_path / "models" / "churn_scoring" / "config" / "pipeline_config.yml").read_text()
+    )
+    assert list(churn_pipe["pipelines"]) == ["churn_scoring_nightly_scoring"]
+
+    # 3. Without any scaffold, `mdk init` points to `--from` instead of inventing a config.
+    shutil.rmtree(tmp_path / "templates" / "pipelines" / "e2e_ct_pipeline" / "scaffold")
+    shutil.rmtree(tmp_path / "templates" / "pipelines" / "batch_scoring" / "scaffold")
+    with pytest.raises(ValueError, match="--from"):
+        init(model_name="no_scaffold_model")
+    for name in ("ambiguous_model", "ghost_model", "both_model", "no_scaffold_model"):
+        assert not (tmp_path / "models" / name).exists()
+
+
+def test_mdk_init_from_rebases_names_without_imposing_conventions(tmp_path, monkeypatch):
+    """`--from` must keep the client's naming (no hardcoded `_e2e` / `-predictor` / `-endpoint` suffixes)."""
+    monkeypatch.chdir(tmp_path)
+    demo_dir = _write_minimal_fixture_repo(tmp_path)
+    src_dir = tmp_path / "models" / "churn"
+    (src_dir / "config").mkdir(parents=True)
+    (src_dir / "state").mkdir()
+    pipe_cfg = yaml.safe_load((demo_dir / "config" / "pipeline_config.yml").read_text())
+    pipe_cfg["pipelines"] = {"nightly_retrain": pipe_cfg["pipelines"]["demo_e2e"]}
+    (src_dir / "config" / "pipeline_config.yml").write_text(yaml.safe_dump(pipe_cfg))
+    (src_dir / "config" / "config.yml").write_text(
+        yaml.safe_dump(
+            {
+                "general": {"model_name": "churn", "model_inference_reference": "champion"},
+                "deployment": {"endpoint_name": "churn-online"},
+                "model_monitoring": {
+                    "model_monitor_display_name": "drift-watch",
+                    "retraining": {"set_up_retraining": True, "training_pipeline_name": "nightly_retrain"},
+                },
+                "additional_pipeline_labels": {"nightly_retrain": {"team": "growth"}},
+            }
+        )
+    )
+    state = yaml.safe_load((demo_dir / "state" / "dev.yml").read_text())
+    state["experiment_name"] = "ml-experiments"
+    (src_dir / "state" / "dev.yml").write_text(yaml.safe_dump(state))
+
+    from mdk.cli.main import main
+    from mdk.cli.validate import validate_model
+
+    assert main(["mdk", "init", "churn_v2", "--from", "churn"]) == 0
+    new_dir = tmp_path / "models" / "churn_v2"
+    new_pipe = yaml.safe_load((new_dir / "config" / "pipeline_config.yml").read_text())
+    new_cfg = yaml.safe_load((new_dir / "config" / "config.yml").read_text())
+    new_state = yaml.safe_load((new_dir / "state" / "dev.yml").read_text())
+    assert list(new_pipe["pipelines"]) == ["churn_v2_nightly_retrain"]
+    assert new_cfg["general"]["model_name"] == "churn-v2"
+    assert new_cfg["deployment"]["endpoint_name"] == "churn-v2-online"
+    assert new_cfg["model_monitoring"]["model_monitor_display_name"] == "churn-v2-drift-watch"
+    assert new_cfg["model_monitoring"]["retraining"]["training_pipeline_name"] == "churn_v2_nightly_retrain"
+    assert list(new_cfg["additional_pipeline_labels"]) == ["churn_v2_nightly_retrain"]
+    assert new_state["experiment_name"] == "churn-v2-ml-experiments"
+    assert validate_model("churn_v2")["pipelines"] == ["churn_v2_nightly_retrain"]
+
+
+def test_compile_uses_declared_component_images_not_a_hardcoded_name(tmp_path, monkeypatch):
+    """Any image flagged `component_image: true` can run slot components; undeclared images fail fast."""
+    monkeypatch.chdir(tmp_path)
+    model_dir = _write_minimal_fixture_repo(tmp_path)
+    cfg_path = model_dir / "config" / "pipeline_config.yml"
+    cfg = yaml.safe_load(cfg_path.read_text())
+    cfg["images"]["standard"]["artifact"] = "ml-base:latest"
+    for component in cfg["components"].values():
+        component["image_artifact"] = "ml-base:latest"
+    cfg_path.write_text(yaml.safe_dump(cfg))
+
+    from mdk.pipeline_tools.compile_pipeline import compile_model_pipeline
+
+    ar_repo = "us-central1-docker.pkg.dev/fedex-mlops/ml-pipelines-repo"
+    digest = f"{ar_repo}/ml-base@sha256:abc123"
+    spec = compile_model_pipeline(model_dir=model_dir, pipeline_name="demo_e2e", ar_repo=ar_repo, tags=[digest])
+    assert digest in spec.read_text()
+
+    cfg["components"]["train"]["image_artifact"] = "tabular-serving:latest"
+    cfg_path.write_text(yaml.safe_dump(cfg))
+    with pytest.raises(ValueError, match="component_image"):
+        compile_model_pipeline(model_dir=model_dir, pipeline_name="demo_e2e", ar_repo=ar_repo, tags=[digest])
+
+
+def test_infra_model_is_never_defaulted_to_a_demo_name(tmp_path, monkeypatch):
+    """`mdk infra up` targets the only configured model or requires --model (no hardcoded demo default)."""
+    monkeypatch.chdir(tmp_path)
+    _write_minimal_fixture_repo(tmp_path)
+
+    from mdk.cli.infra import resolve_infra_model
+    from mdk.cli.main import parseCommandLine
+
+    assert parseCommandLine(["mdk", "infra", "up"]).model is None
+    assert resolve_infra_model(None) == "demo_model"
+    assert resolve_infra_model("explicit_model") == "explicit_model"
+
+    second = tmp_path / "models" / "second_model" / "config"
+    second.mkdir(parents=True)
+    (second / "pipeline_config.yml").write_text("lite: true\n")
+    with pytest.raises(ValueError, match="--model"):
+        resolve_infra_model(None)
