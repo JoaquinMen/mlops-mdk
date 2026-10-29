@@ -4,7 +4,7 @@
 - [x] Task: Create `feature/template-agnostic-cli` from `main@76894d3` and preserve prior work de29d7c
     - [x] Create the branch without committing anything to `main`
     - [x] Commit the `mdk rm` + `mdk init --from` work as the branch's first commit
-- [x] Task: Pipeline templates own `SLOT_CONTRACTS` + `scaffold/`; generic validate/init/compile/infra
+- [x] Task: Pipeline templates own `SLOT_CONTRACTS` + `scaffold/`; generic validate/init/compile/infra 5ba0199
     - [x] Write failing tests: per-template contracts (incl. a `batch_scoring` template with a different slot shape), scaffold-based `mdk init`, convention-free `--from` re-rooting, declared component images, `infra --model` resolution, required retraining `pipeline_name`, `src/mdk/` guardrail, and real-scaffold validation (10 Red)
     - [x] Implement `read_pipeline_slot_contracts` / `discover_pipeline_scaffolds` / `get_component_image_artifacts` (`framework.py`), contract-driven `validate.py`, scaffold-driven `init.py` with `_rebase_name`, `component_image`-aware `compile_pipeline.py`, `resolve_infra_model`, and required `pipeline_name`
     - [x] Move `SLOT_CONTRACTS` into `templates/pipelines/e2e_ct_pipeline/pipeline.py`, add its `scaffold/`, and flag `component_image: true` on both models' `standard` image
