@@ -23,6 +23,7 @@ import sys
 
 import mdk.cli.init
 import mdk.cli.list
+import mdk.cli.rm
 import mdk.cli.run
 import mdk.cli.validate
 
@@ -75,6 +76,16 @@ def parseCommandLine(argv: list[str]) -> argparse.Namespace:
         default=False,
         help="Overwrite existing config files if present.",
     )
+    parser_init.add_argument(
+        "--from",
+        dest="from_model",
+        metavar="EXISTING_MODEL",
+        default=None,
+        help=(
+            "Clone a ready-to-run model (configs + GCP state) from models/<EXISTING_MODEL>/, assigning unique "
+            "pipeline, Model Registry, Endpoint, Model Monitor & Experiment names."
+        ),
+    )
 
     # 2. mdk list
     parser_list = subparsers.add_parser(
@@ -83,7 +94,25 @@ def parseCommandLine(argv: list[str]) -> argparse.Namespace:
     )
     parser_list.set_defaults(func=mdk.cli.list.list)
 
-    # 3. mdk validate
+    # 3. mdk rm <model_name>
+    parser_rm = subparsers.add_parser(
+        "rm",
+        help="Remove a config-only model from models/<model_name>/ (local files only; cloud resources are kept).",
+    )
+    parser_rm.set_defaults(func=mdk.cli.rm.rm)
+    parser_rm.add_argument(
+        "model_name",
+        help="Model directory name under models/ to remove.",
+    )
+    parser_rm.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        default=False,
+        help="Skip the interactive confirmation prompt (required in non-interactive/CI sessions).",
+    )
+
+    # 4. mdk validate
     parser_validate = subparsers.add_parser(
         "validate",
         help="Validate config-only model purity, YAML schemas, and Slot I/O contracts.",
@@ -96,7 +125,7 @@ def parseCommandLine(argv: list[str]) -> argparse.Namespace:
         help="Optional model name under models/ (defaults to validating all discovered models).",
     )
 
-    # 4. mdk run
+    # 5. mdk run
     parser_run = subparsers.add_parser(
         "run",
         help="Build images (Cloud Build default), compile KFP v2 spec into .build/, and submit PipelineJob.",
@@ -149,7 +178,7 @@ def parseCommandLine(argv: list[str]) -> argparse.Namespace:
         help="Block until the submitted Vertex AI PipelineJob completes.",
     )
 
-    # 5. mdk infra <up|destroy>
+    # 6. mdk infra <up|destroy>
     parser_infra = subparsers.add_parser(
         "infra",
         help="Provision or destroy single-project MDK Lite + Continuous Training infrastructure via Terraform.",

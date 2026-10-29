@@ -93,7 +93,7 @@ fedex-mlops/
 ## Turnkey GCP Demo (`shipment_delay_demo`)
 
 ### Prerequisites
-- Python `3.11+` and [`uv`](https://docs.astral.sh/uv/)
+- Python `3.12` or `3.13` (`>=3.12,<3.14`, pinned in `.python-version`) and [`uv`](https://docs.astral.sh/uv/)
 - Authenticated Google Cloud SDK (`gcloud auth login && gcloud auth application-default login`)
 - Terraform `>= 1.6` (or local Docker—`mdk infra` automatically falls back to `hashicorp/terraform:1.9.8`)
 
@@ -129,7 +129,7 @@ uv run python scripts/simulate_drift.py --model shipment_delay_demo --env dev --
 ```
 
 > **Optional Flags for `mdk run`**:
-> - `--skip-image-build`: Skips rebuilding Docker containers and resolves the existing `@sha256` digests directly from Artifact Registry (triggers a fresh Vertex AI Retrain & Challenge run in ~5 seconds).
+> - `--skip-image-build`: Skips rebuilding Docker containers and resolves the existing `@sha256` digests directly from Artifact Registry (triggers a fresh Vertex AI Retrain & Challenge run in ~5 seconds). **Only use it when `templates/` and `models/<name>/` are unchanged since the last image build**: the `standard` image bakes both directories in at build time, and compiled pipelines read `models/<name>/config/*.yml` from inside the container.
 > - `--local-docker`: Builds images on a local Docker daemon instead of Google Cloud Build.
 
 ### One-Click "Retrain & Challenge Champion" via GitHub Actions
@@ -151,11 +151,24 @@ In addition to **Scheduled Cron (`PipelineJobSchedule`)** and **Automated Drift 
 Scaffold a new config-only model instance in seconds:
 
 ```bash
+# Option A: clone a ready-to-run model from an existing one (configs + GCP state, unique resource names)
+uv run mdk init customs_clearance_eta --from shipment_delay_demo
+
+# Option B: start from a blank skeleton bound to the shared templates/ catalog
 uv run mdk init customs_clearance_eta
+
 uv run mdk validate --model customs_clearance_eta
 ```
 
-This creates `models/customs_clearance_eta/config/{pipeline_config.yml,config.yml}` pointing to the shared `templates/` catalog without duplicating a single line of Python.
+`--from` copies `config/` and `state/<env>.yml` from the source model and assigns dedicated names to everything that must not collide: the pipeline key (`<model>_e2e`), Vertex AI Model Registry model (`<model-kebab>-predictor`), Endpoint (`<model-kebab>-endpoint`), Model Monitor and drift job, drift-retraining target, and Vertex AI Experiment (`<model-kebab>-<env>`). Without `--from`, `mdk init` creates `models/customs_clearance_eta/config/{pipeline_config.yml,config.yml}` pointing to the shared `templates/` catalog without duplicating a single line of Python.
+
+To remove a model's local configuration (for example, to reset a live demo):
+
+```bash
+uv run mdk rm customs_clearance_eta        # asks for confirmation (pass --yes in scripts/CI)
+```
+
+`mdk rm` deletes only `models/<model_name>/` (`config/`, `state/`, compiled `.build/`). Shared `templates/` modules, other models, and Google Cloud resources (Model Registry, Endpoints, Model Monitors, schedules) are left untouched.
 
 > **Step-by-Step Client Demo Walkthrough (Random Forest)**: See [`README_RANDOM_FOREST_DEMO.md`](./README_RANDOM_FOREST_DEMO.md) for a complete, copy-pasteable guide showing how to plug in a new `RandomForestClassifier` model (`shipment_delay_rf`)—or run a head-to-head Challenger bake-off against XGBoost—while keeping the single KFP pipeline, online serving container, drift monitoring, and Cloud Run Continuous Training loop 100% unchanged.
 

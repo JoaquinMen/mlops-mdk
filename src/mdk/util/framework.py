@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 import pathlib
+import re
 from dataclasses import dataclass
 from typing import Union
 
@@ -32,6 +33,8 @@ logger = logging.getLogger(__name__)
 AR_REPO_URL_PLACEHOLDER = "AR_REPO_URL_PLACEHOLDER"
 PIPELINE_CONFIG_BASENAME = "pipeline_config.yml"
 ACTIVE_MODEL_ENV_VAR = "MDK_ACTIVE_MODEL_DIR"
+# Lowercase snake_case model folder names under `models/` (also blocks path traversal like `../x`).
+MODEL_SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 
 
 def get_repo_root() -> pathlib.Path:

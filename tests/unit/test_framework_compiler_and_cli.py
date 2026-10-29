@@ -543,4 +543,174 @@ def test_schedule_update_kfp_registry_and_legacy_pipeline_paths(tmp_path, monkey
     fake_reg.upload_pipeline.assert_called_once()
 
 
+def _write_ready_to_run_demo_config(model_dir: pathlib.Path) -> None:
+    """Upgrades the fixture model config.yml with serving + monitoring + CT sections (hand-authored layout)."""
+    (model_dir / "config" / "config.yml").write_text(
+        """general:
+  model_name: demo-predictor
+  model_inference_reference: champion
+
+preprocessing:
+  source_bq_table: "{project_id}.{bq_dataset_id}.demo_train"
+  target_column: is_fraud
+
+training:
+  cron_schedule: "0 2 * * 0"
+  hyperparameters:
+    n_estimators: 40
+    learning_rate: 0.1
+
+deployment:
+  endpoint_name: demo-endpoint
+  machine_type: n1-standard-2
+
+model_monitoring:
+  model_monitor_display_name: demo-monitor
+  model_monitor_job_display_name: demo-drift-job
+  cron_schedule: "0 */6 * * *"
+  retraining:
+    set_up_retraining: true
+    training_pipeline_name: demo_e2e
+
+additional_pipeline_labels:
+  demo_e2e:
+    lifecycle: ct
+""",
+        encoding="utf-8",
+    )
+
+
+def test_mdk_init_from_existing_model_clones_ready_to_run_config(tmp_path, monkeypatch):
+    """`mdk init <new> --from <existing>` must clone configs + GCP state with unique, renamed resources."""
+    monkeypatch.chdir(tmp_path)
+    src_dir = _write_minimal_fixture_repo(tmp_path)
+    _write_ready_to_run_demo_config(src_dir)
+    (src_dir / ".build" / "pipelines").mkdir(parents=True)
+    (src_dir / ".build" / "pipelines" / "demo_e2e.yml").write_text("stale: true\n")
+
+    from mdk.cli.init import init
+    from mdk.cli.main import main
+    from mdk.cli.validate import validate_model
+    from mdk.util.framework import discover_models, get_pipeline_mapping
+
+    assert main(["mdk", "init", "fraud_rf", "--from", "demo_model"]) == 0
+
+    new_dir = tmp_path / "models" / "fraud_rf"
+    pipe_text = (new_dir / "config" / "pipeline_config.yml").read_text()
+    pipe_cfg = yaml.safe_load(pipe_text)
+    src_pipe_cfg = yaml.safe_load((src_dir / "config" / "pipeline_config.yml").read_text())
+    # Pipeline keys must be unique across models/ -> renamed to `<new_model>_e2e`; slots stay identical.
+    assert list(pipe_cfg["pipelines"]) == ["fraud_rf_e2e"]
+    assert pipe_cfg["pipelines"]["fraud_rf_e2e"] == src_pipe_cfg["pipelines"]["demo_e2e"]
+    assert pipe_cfg["components"] == src_pipe_cfg["components"]
+    assert pipe_cfg["images"] == src_pipe_cfg["images"]
+
+    gen_text = (new_dir / "config" / "config.yml").read_text()
+    gen_cfg = yaml.safe_load(gen_text)
+    assert gen_cfg["general"]["model_name"] == "fraud-rf-predictor"
+    assert gen_cfg["deployment"]["endpoint_name"] == "fraud-rf-endpoint"
+    assert gen_cfg["model_monitoring"]["model_monitor_display_name"] == "fraud-rf-monitor"
+    assert gen_cfg["model_monitoring"]["model_monitor_job_display_name"] == "fraud-rf-drift-job"
+    assert gen_cfg["model_monitoring"]["retraining"]["training_pipeline_name"] == "fraud_rf_e2e"
+    assert list(gen_cfg["additional_pipeline_labels"]) == ["fraud_rf_e2e"]
+    # Domain knowledge (data source, target, hyperparameters, schedules) is inherited verbatim.
+    assert gen_cfg["preprocessing"] == {
+        "source_bq_table": "{project_id}.{bq_dataset_id}.demo_train",
+        "target_column": "is_fraud",
+    }
+    assert gen_cfg["training"]["hyperparameters"] == {"n_estimators": 40, "learning_rate": 0.1}
+    # Hand-authored layout (blank lines + double quotes) is preserved for live editing.
+    assert "\n\ndeployment:\n  endpoint_name: fraud-rf-endpoint\n" in gen_text
+    assert 'cron_schedule: "0 2 * * 0"' in gen_text
+
+    # Shared single-project GCP bindings are inherited with a dedicated Vertex AI Experiment.
+    src_state = yaml.safe_load((src_dir / "state" / "dev.yml").read_text())
+    new_state = yaml.safe_load((new_dir / "state" / "dev.yml").read_text())
+    assert new_state["experiment_name"] == "fraud-rf-dev"
+    assert {k: v for k, v in new_state.items() if k != "experiment_name"} == {
+        k: v for k, v in src_state.items() if k != "experiment_name"
+    }
+
+    # Compiled specs are never cloned and the model folder stays config-only.
+    assert not (new_dir / ".build").exists()
+    assert list(new_dir.rglob("*.py")) == []
+    assert set(discover_models()) == {"demo_model", "fraud_rf"}
+    assert get_pipeline_mapping() == {
+        "demo_e2e": pathlib.Path("models/demo_model"),
+        "fraud_rf_e2e": pathlib.Path("models/fraud_rf"),
+    }
+    assert validate_model("fraud_rf")["pipelines"] == ["fraud_rf_e2e"]
+
+    # Safety guards
+    with pytest.raises(FileExistsError, match="--overwrite"):
+        init(model_name="fraud_rf", from_model="demo_model")
+    with pytest.raises(ValueError, match="not found"):
+        init(model_name="churn_model", from_model="ghost_model")
+    with pytest.raises(ValueError, match="different"):
+        init(model_name="churn_model", from_model="churn_model")
+    with pytest.raises(ValueError, match="Invalid"):
+        init(model_name="churn_model", from_model="../templates")
+    assert not (tmp_path / "models" / "churn_model" / "config" / "config.yml").exists()
+
+
+def test_mdk_rm_removes_config_only_model_with_safety_guards(tmp_path, monkeypatch, caplog):
+    """`mdk rm` must delete only discovered config-only models, require confirmation, and keep cloud resources."""
+    monkeypatch.chdir(tmp_path)
+    src_dir = _write_minimal_fixture_repo(tmp_path)
+    _write_ready_to_run_demo_config(src_dir)
+
+    import mdk.cli.rm
+    from mdk.cli.main import main
+    from mdk.util.framework import discover_models
+
+    assert main(["mdk", "init", "fraud_rf", "--from", "demo_model"]) == 0
+    fraud_dir = tmp_path / "models" / "fraud_rf"
+    (fraud_dir / ".build" / "pipelines").mkdir(parents=True)
+
+    # 1. Non-interactive session without --yes must refuse (CI-safe).
+    monkeypatch.setattr(mdk.cli.rm, "_stdin_is_interactive", lambda: False)
+    with pytest.raises(RuntimeError, match="--yes"):
+        mdk.cli.rm.rm(model_name="fraud_rf")
+    assert fraud_dir.is_dir()
+
+    # 2. Interactive decline keeps everything.
+    monkeypatch.setattr(mdk.cli.rm, "_stdin_is_interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "n")
+    assert mdk.cli.rm.rm(model_name="fraud_rf") is None
+    assert fraud_dir.is_dir()
+
+    # 3. Interactive accept removes config/, state/ and compiled .build/ specs.
+    monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+    with caplog.at_level("INFO"):
+        assert mdk.cli.rm.rm(model_name="fraud_rf") == pathlib.Path("models/fraud_rf")
+    assert not fraud_dir.exists()
+    assert set(discover_models()) == {"demo_model"}
+    # Transparently reports the Vertex AI resources that are intentionally NOT deleted.
+    assert "fraud-rf-endpoint" in caplog.text
+    assert "fraud-rf-predictor" in caplog.text
+
+    # 4. `mdk rm <model> --yes` via CLI + re-init works for repeatable demos.
+    assert main(["mdk", "init", "fraud_rf", "--from", "demo_model"]) == 0
+    assert main(["mdk", "rm", "fraud_rf", "--yes"]) == 0
+    assert not fraud_dir.exists()
+
+    # 5. Guards: unknown models, non-model folders, path traversal, and symlink escapes are refused.
+    with pytest.raises(ValueError, match="not found"):
+        mdk.cli.rm.rm(model_name="ghost_model", yes=True)
+    (tmp_path / "models" / "notes").mkdir()
+    with pytest.raises(ValueError, match="not found"):
+        mdk.cli.rm.rm(model_name="notes", yes=True)
+    assert (tmp_path / "models" / "notes").is_dir()
+    with pytest.raises(ValueError, match="Invalid"):
+        mdk.cli.rm.rm(model_name="../templates", yes=True)
+    outside_model = tmp_path / "outside_model"
+    (outside_model / "config").mkdir(parents=True)
+    (outside_model / "config" / "pipeline_config.yml").write_text("lite: true\n")
+    (tmp_path / "models" / "linked_model").symlink_to(outside_model, target_is_directory=True)
+    with pytest.raises(ValueError, match="outside"):
+        mdk.cli.rm.rm(model_name="linked_model", yes=True)
+    assert (outside_model / "config" / "pipeline_config.yml").is_file()
+    assert (tmp_path / "templates").is_dir()
+
+
 

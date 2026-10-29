@@ -29,7 +29,9 @@ Welcome to the **Agnostic MLOps & Continuous Training Framework (`fedex-mlops` /
 ## 4. Repository Architecture & Key Entrypoints
 
 ### Core MDK Framework (`src/mdk/`)
-- [`src/mdk/cli/main.py`](../src/mdk/cli/main.py) — Domain-agnostic CLI entrypoint (`mdk init`, `mdk list`, `mdk validate`, `mdk infra`, `mdk run`).
+- [`src/mdk/cli/main.py`](../src/mdk/cli/main.py) — Domain-agnostic CLI entrypoint (`mdk init`, `mdk list`, `mdk rm`, `mdk validate`, `mdk infra`, `mdk run`).
+- [`src/mdk/cli/init.py`](../src/mdk/cli/init.py) — Blank skeleton or ready-to-run clone (`mdk init <new> --from <existing>`) with unique pipeline, Model Registry, Endpoint, Monitor & Experiment names.
+- [`src/mdk/cli/rm.py`](../src/mdk/cli/rm.py) — Confirmation-guarded removal of local `models/<name>/` configs (cloud resources are never touched).
 - [`src/mdk/cli/validate.py`](../src/mdk/cli/validate.py) — Offline YAML schema and KFP v2 Slot I/O contract validator.
 - [`src/mdk/cli/infra.py`](../src/mdk/cli/infra.py) — Single-command Terraform Lite + Cloud Run CT bootstrapper (`mdk infra up` / `destroy`).
 - [`src/mdk/cli/run.py`](../src/mdk/cli/run.py) — Cloud Build / `--skip-image-build` image resolution, isolated `.build/` KFP compiler, Vertex AI `PipelineJob` + `PipelineJobSchedule` submission, and `$GITHUB_STEP_SUMMARY` reporter.

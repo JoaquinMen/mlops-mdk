@@ -43,6 +43,7 @@
     - [x] Run `uv run python scripts/seed_data.py --model shipment_delay_demo --env dev` and `uv run mdk run shipment_delay_demo --env dev`, verifying Cloud Build images, `PipelineJobSchedule` cron, `champion` registration, and live HTTP 200 prediction on `shipment-delay-endpoint` via `uv run python scripts/predict_endpoint.py`
     - [x] Run `uv run python scripts/simulate_drift.py --model shipment_delay_demo --env dev` and verify Model Monitoring v2 -> Cloud Monitoring AlertPolicy -> Pub/Sub -> Cloud Run `ct-submission-service` -> automated Retraining `PipelineJob` (`mdk-e2e-continuous-training-pipeline-20261027233501`) -> `champion` v3 promotion (`ROC-AUC 0.93653` vs stale Champion `0.38567`)
     - [x] Add `.github/workflows/retrain_and_challenge.yml` (`mdk run --skip-image-build` + `$GITHUB_STEP_SUMMARY`) and upgrade local `.venv`, `pyproject.toml`, `uv.lock`, and CI/CD workflows to Python 3.12 (`>=3.12,<3.14`)
+    - [x] Add `mdk rm <model>` (confirmation-guarded local removal) and `mdk init <new> --from <existing>` (ready-to-run clone with unique resource names) for repeatable live demos, and make `random_forest_sklearn` ignore unsupported (XGBoost-only) hyperparameters
 - [x] Task: Conductor - User Manual Verification 'Phase 5: Live GCP Provisioning & End-to-End Continuous Training Drift Verification' (Verified end-to-end on live GCP project `fedex-mlops`)
 
 ---
