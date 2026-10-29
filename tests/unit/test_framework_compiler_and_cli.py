@@ -1042,8 +1042,28 @@ def test_compile_uses_declared_component_images_not_a_hardcoded_name(tmp_path, m
 
     cfg["components"]["train"]["image_artifact"] = "tabular-serving:latest"
     cfg_path.write_text(yaml.safe_dump(cfg))
-    with pytest.raises(ValueError, match="component_image"):
+    with pytest.raises(ValueError, match="component_image") as excinfo:
         compile_model_pipeline(model_dir=model_dir, pipeline_name="demo_e2e", ar_repo=ar_repo, tags=[digest])
+    # The error names the exact file and image key to fix.
+    assert "models/demo_model/config/pipeline_config.yml" in str(excinfo.value)
+    assert "images.serving" in str(excinfo.value)
+
+
+def test_compile_accepts_legacy_configs_without_component_image_flags(tmp_path, monkeypatch, caplog):
+    """Configs written before `component_image` existed keep working: images used by components are inferred, with a warning."""
+    monkeypatch.chdir(tmp_path)
+    model_dir = _write_minimal_fixture_repo(tmp_path)
+    cfg_path = model_dir / "config" / "pipeline_config.yml"
+    cfg = yaml.safe_load(cfg_path.read_text())
+    del cfg["images"]["standard"]["component_image"]
+    cfg_path.write_text(yaml.safe_dump(cfg))
+
+    from mdk.cli.validate import validate_model
+
+    with caplog.at_level("WARNING"):
+        assert validate_model("demo_model")["valid"] is True
+    assert "component_image: true" in caplog.text
+    assert "images.standard" in caplog.text
 
 
 def test_infra_model_is_never_defaulted_to_a_demo_name(tmp_path, monkeypatch):

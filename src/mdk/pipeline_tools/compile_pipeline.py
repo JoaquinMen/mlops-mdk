@@ -75,6 +75,7 @@ def compile_model_pipeline(
             ar_repo=ar_repo,
             tags=resolved_tags,
             output_dir=paths.components_build_dir,
+            config_label=pipeline_config_path.as_posix(),
         )
 
         if pipeline_name not in pipeline_config.get("pipelines", {}):
@@ -118,24 +119,62 @@ def compilePipeline(
     )
 
 
+def _infer_legacy_component_images(config: dict, config_label: str) -> set[str]:
+    """Configs predating `component_image` flag no image: treat images used by components as component images."""
+    flag = mdk.util.framework.COMPONENT_IMAGE_FLAG
+    used = {
+        str(component["image_artifact"])
+        for component in (config.get("components") or {}).values()
+        if isinstance(component, dict)
+        and component.get("image_artifact")
+        and "container_specs" not in component
+        and not component.get("is_user_defined", False)
+    }
+    if used:
+        keys = sorted(
+            {key for artifact in used for key in mdk.util.framework.image_keys_for_artifact(config, artifact)}
+        )
+        logger.warning(
+            "%s declares no `%s: true` image; treating %s (used by components) as component image(s). "
+            "Add `%s: true` under %s to make this explicit.",
+            config_label,
+            flag,
+            sorted(used),
+            flag,
+            ", ".join(f"images.{key}" for key in keys) or "the matching image entry",
+        )
+    return used
+
+
 def compileAllComponents(
     config: dict,
     ar_repo: str,
     tags: list[str],
     output_dir: pathlib.Path | None = None,
+    config_label: str = mdk.util.framework.PIPELINE_CONFIG_BASENAME,
 ) -> None:
     """Compiles every slot component in `pipeline_config.yml` and post-processes container specs."""
-    component_images = set(mdk.util.framework.get_component_image_artifacts(config))
+    flag = mdk.util.framework.COMPONENT_IMAGE_FLAG
+    if mdk.util.framework.declares_component_images(config):
+        component_images = set(mdk.util.framework.get_component_image_artifacts(config))
+    else:
+        component_images = _infer_legacy_component_images(config, config_label)
     for component_name, component_config in config.get("components", {}).items():
         if component_config.get("is_user_defined", False):
             continue
         image_artifact = component_config.get("image_artifact")
         if image_artifact not in component_images and "container_specs" not in component_config:
+            keys = mdk.util.framework.image_keys_for_artifact(config, str(image_artifact))
+            fix = (
+                f"add `{flag}: true` under images.{keys[0]}"
+                if keys
+                else f"declare '{image_artifact}' under 'images' with `{flag}: true`"
+            )
             raise ValueError(
-                f"Error in {mdk.util.framework.PIPELINE_CONFIG_BASENAME}: {component_name}: image_artifact "
-                f"'{image_artifact}' is not an image flagged `{mdk.util.framework.COMPONENT_IMAGE_FLAG}: true` "
-                f"under 'images' (component images: {sorted(component_images) or 'none'}); "
-                "flag the image or provide 'container_specs'."
+                f"Error in {config_label}: {component_name}: image_artifact '{image_artifact}' is not flagged "
+                f"`{flag}: true` (component images: {sorted(component_images) or 'none'}). To fix it, {fix} "
+                "if that image can run slot components (kfp under /app/.venv), or give the component "
+                "'container_specs'."
             )
 
         component_module_path = component_config["module_path"]

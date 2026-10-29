@@ -248,7 +248,7 @@ components:
     image_artifact: standard:latest
 ```
 
-> **Component images**: a slot component can only run on an image flagged `component_image: true` under `images:` (it must provide `/app/.venv/bin/python` with `kfp`), unless the component declares explicit `container_specs`. `mdk run` and `mdk validate` fail fast otherwise, and the image names themselves are free to change.
+> **Component images**: a slot component can only run on an image flagged `component_image: true` under `images:` (it must provide `/app/.venv/bin/python` with `kfp`), unless the component declares explicit `container_specs`. `mdk run` and `mdk validate` fail fast otherwise, naming the exact `images.<key>` to fix, and the image names themselves are free to change. Configs written before this flag existed (no image declares `component_image`) keep working: the images their components use are treated as component images, with a warning that names the `images.<key>` to flag.
 
 ### 4. Adding a New Pipeline Template (e.g. Batch Scoring)
 Pipeline templates own their slot contract and default model config, so adding a new pipeline shape requires **zero changes to `src/mdk/`**:

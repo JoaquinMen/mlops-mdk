@@ -174,6 +174,22 @@ def get_component_image_artifacts(pipeline_config: dict) -> list[str]:
     ]
 
 
+def declares_component_images(pipeline_config: dict) -> bool:
+    """True when any image entry sets `component_image` (explicit mode); configs predating the flag set none."""
+    images = pipeline_config.get("images") or {}
+    return any(isinstance(entry, dict) and COMPONENT_IMAGE_FLAG in entry for entry in images.values())
+
+
+def image_keys_for_artifact(pipeline_config: dict, artifact: str) -> list[str]:
+    """Returns the `images:` keys whose `artifact` equals `artifact` (used for actionable error messages)."""
+    images = pipeline_config.get("images") or {}
+    return [
+        str(key)
+        for key, entry in images.items()
+        if isinstance(entry, dict) and entry.get("artifact") == artifact
+    ]
+
+
 def getTargetImage(
     component_filename: str,
     component_name: str,
