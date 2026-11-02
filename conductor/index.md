@@ -23,21 +23,24 @@ Welcome to the **Agnostic MLOps & Continuous Training Framework (`fedex-mlops` /
 | Status | Track ID | Title | Links |
 | :--- | :--- | :--- | :--- |
 | `[x]` **Completed** | `demo_end2end_ct_drift_20261027` | **demo-end2end-ct-drift** | [Track Index](./tracks/demo_end2end_ct_drift_20261027/index.md) · [Spec](./tracks/demo_end2end_ct_drift_20261027/spec.md) · [Plan](./tracks/demo_end2end_ct_drift_20261027/plan.md) · [Metadata](./tracks/demo_end2end_ct_drift_20261027/metadata.json) |
+| `[x]` **Completed** | `template_agnostic_cli_20261029` | **template-agnostic-cli** | [Track Index](./tracks/template_agnostic_cli_20261029/index.md) · [Spec](./tracks/template_agnostic_cli_20261029/spec.md) · [Plan](./tracks/template_agnostic_cli_20261029/plan.md) · [Metadata](./tracks/template_agnostic_cli_20261029/metadata.json) |
 
 ---
 
 ## 4. Repository Architecture & Key Entrypoints
 
 ### Core MDK Framework (`src/mdk/`)
-- [`src/mdk/cli/main.py`](../src/mdk/cli/main.py) — Domain-agnostic CLI entrypoint (`mdk init`, `mdk list`, `mdk validate`, `mdk infra`, `mdk run`).
-- [`src/mdk/cli/validate.py`](../src/mdk/cli/validate.py) — Offline YAML schema and KFP v2 Slot I/O contract validator.
+- [`src/mdk/cli/main.py`](../src/mdk/cli/main.py) — Domain-agnostic CLI entrypoint (`mdk init`, `mdk list`, `mdk rm`, `mdk validate`, `mdk infra`, `mdk run`).
+- [`src/mdk/cli/init.py`](../src/mdk/cli/init.py) — Copies a pipeline template's `scaffold/` (`mdk init <new> [--pipeline <template>]`) or clones an existing model (`--from`), re-rooting model-scoped names on the new model name.
+- [`src/mdk/cli/rm.py`](../src/mdk/cli/rm.py) — Confirmation-guarded removal of local `models/<name>/` configs (cloud resources are never touched).
+- [`src/mdk/cli/validate.py`](../src/mdk/cli/validate.py) — Offline YAML schema check that enforces the `SLOT_CONTRACTS` declared by each bound pipeline template.
 - [`src/mdk/cli/infra.py`](../src/mdk/cli/infra.py) — Single-command Terraform Lite + Cloud Run CT bootstrapper (`mdk infra up` / `destroy`).
 - [`src/mdk/cli/run.py`](../src/mdk/cli/run.py) — Cloud Build / `--skip-image-build` image resolution, isolated `.build/` KFP compiler, Vertex AI `PipelineJob` + `PipelineJobSchedule` submission, and `$GITHUB_STEP_SUMMARY` reporter.
-- [`src/mdk/util/framework.py`](../src/mdk/util/framework.py) — `ModelPaths` and dynamic slot resolution (`MDK_ACTIVE_MODEL_DIR`).
+- [`src/mdk/util/framework.py`](../src/mdk/util/framework.py) — `ModelPaths`, dynamic slot resolution (`MDK_ACTIVE_MODEL_DIR`), static `SLOT_CONTRACTS` reader, scaffold discovery, and `component_image` resolution.
 - [`src/mdk/model/registry/strategies.py`](../src/mdk/model/registry/strategies.py) — Native Vertex AI Model Registry `AliasModelStrategy` (`champion` / `challenger`).
 
 ### Composable Slot Catalog & Single KFP Pipeline (`templates/`)
-- **Single Pipeline**: [`templates/pipelines/e2e_ct_pipeline/pipeline.py`](../templates/pipelines/e2e_ct_pipeline/pipeline.py) (`preprocess -> train -> evaluate -> dsl.If(is_blessed == True) [serve -> monitor]`).
+- **Pipeline Template**: [`templates/pipelines/e2e_ct_pipeline/pipeline.py`](../templates/pipelines/e2e_ct_pipeline/pipeline.py) (`preprocess -> train -> evaluate -> dsl.If(is_blessed == True) [serve -> monitor]`) with its `SLOT_CONTRACTS` and [`scaffold/`](../templates/pipelines/e2e_ct_pipeline/scaffold/pipeline_config.yml) (default model config for `mdk init`).
 - **Slots**:
   - `preprocess`: [`templates/preprocessing/bq_tabular/component.py`](../templates/preprocessing/bq_tabular/component.py)
   - `train`: [`templates/training/xgboost_sklearn/component.py`](../templates/training/xgboost_sklearn/component.py) and [`templates/training/random_forest_sklearn/component.py`](../templates/training/random_forest_sklearn/component.py) (see [`README_RANDOM_FOREST_DEMO.md`](../README_RANDOM_FOREST_DEMO.md))

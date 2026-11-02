@@ -87,6 +87,17 @@ def train(
     }
     hyperparams.update(train_cfg.get("hyperparameters", {}))
 
+    # Drop hyperparameters RandomForestClassifier does not accept (e.g. XGBoost-only `learning_rate`,
+    # `subsample`, `colsample_bytree` inherited via `mdk init <new> --from <xgboost_model>`) instead of
+    # failing the Vertex AI training step.
+    supported_params = set(RandomForestClassifier().get_params())
+    ignored_params = sorted(set(hyperparams) - supported_params)
+    if ignored_params:
+        logger.warning(
+            "Ignoring hyperparameters not supported by RandomForestClassifier: %s", ignored_params
+        )
+    hyperparams = {k: v for k, v in hyperparams.items() if k in supported_params}
+
     model_pipeline = Pipeline(
         steps=[
             ("preprocess", preprocessor),

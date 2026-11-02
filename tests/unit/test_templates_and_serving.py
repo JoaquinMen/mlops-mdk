@@ -405,6 +405,7 @@ def test_champion_challenger_blessing_gate_cold_start_promotion_and_regression(t
     _ = json, joblib
 
     # 4. Also verify Random Forest composable train slot (templates/training/random_forest_sklearn/component.py)
+    #    tolerates XGBoost-only hyperparameters inherited via `mdk init <new> --from <xgboost_model>`.
     from templates.training.random_forest_sklearn.component import train as rf_train
 
     rf_dir = tmp_path / "rf_model_dir"
@@ -416,6 +417,9 @@ def test_champion_challenger_blessing_gate_cold_start_promotion_and_regression(t
         "n_estimators": 20,
         "max_depth": 4,
         "random_state": 42,
+        "learning_rate": 0.1,
+        "subsample": 0.85,
+        "colsample_bytree": 0.85,
     }
     rf_gen_cfg.write_text(yaml.safe_dump(rf_cfg_data))
     rf_train.python_func(
@@ -429,4 +433,7 @@ def test_champion_challenger_blessing_gate_cold_start_promotion_and_regression(t
     )
     assert (rf_dir / "model.joblib").is_file()
     assert "val_roc_auc" in rf_metrics.metadata
+    rf_estimator = joblib.load(rf_dir / "model.joblib").named_steps["estimator"]
+    assert rf_estimator.n_estimators == 20
+    assert rf_estimator.max_depth == 4
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+import shutil
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -171,16 +172,27 @@ def test_vertex_online_endpoint_and_drift_monitor_slots(tmp_path):
     assert batch_mon_cfg.monitoring.target_endpoint is None
 
 
-def test_single_kfp_pipeline_invariant_and_shipment_delay_demo_validation():
-    """Asserts strictly ONE KFP pipeline in templates/pipelines/, config-only model dir, and valid KFP v2 IR."""
+def test_pipeline_templates_own_contracts_and_shipment_delay_demo_validation():
+    """Every pipeline template owns its slot contract + scaffold; config-only models validate into isolated KFP v2 IR."""
     repo_root = pathlib.Path(__file__).resolve().parents[2]
 
-    # Invariant 1: Strictly ONE KFP pipeline in templates/pipelines/
-    pipeline_files = sorted(
-        p.relative_to(repo_root).as_posix()
-        for p in (repo_root / "templates" / "pipelines").glob("*/pipeline.py")
-    )
-    assert pipeline_files == ["templates/pipelines/e2e_ct_pipeline/pipeline.py"]
+    from mdk.util.framework import discover_pipeline_scaffolds, read_pipeline_slot_contracts
+
+    # Invariant 1: At least one pipeline template; each declares SLOT_CONTRACTS and ships a scaffold/.
+    pipeline_files = sorted((repo_root / "templates" / "pipelines").glob("*/pipeline.py"))
+    assert pipeline_files, "templates/pipelines/ must contain at least one pipeline template"
+    with_scaffold = discover_pipeline_scaffolds(repo_root / "templates" / "pipelines")
+    for pipeline_file in pipeline_files:
+        contracts = read_pipeline_slot_contracts(pipeline_file)
+        assert contracts, f"{pipeline_file} must declare a literal SLOT_CONTRACTS dict"
+        assert pipeline_file.parent.name in with_scaffold, f"{pipeline_file.parent} must ship scaffold/"
+    assert set(read_pipeline_slot_contracts(repo_root / "templates/pipelines/e2e_ct_pipeline/pipeline.py")) == {
+        "preprocess",
+        "train",
+        "evaluate",
+        "serve",
+        "monitor",
+    }
 
     # Invariant 2: Zero Python files inside models/shipment_delay_demo/
     demo_dir = repo_root / "models" / "shipment_delay_demo"
@@ -200,11 +212,68 @@ def test_single_kfp_pipeline_invariant_and_shipment_delay_demo_validation():
     compiled_ir_path = ModelPaths(demo_dir).get_compiled_pipeline_path("shipment_delay_e2e")
     assert compiled_ir_path.is_file()
 
-    # Invariant 4: Zero .yml files polluted into templates/
-    template_ymls = list((repo_root / "templates").rglob("*.yml"))
+    # Invariant 4: Zero generated .yml files polluted into templates/ (hand-authored scaffold/ excluded)
+    template_ymls = [
+        p for p in (repo_root / "templates").rglob("*.yml") if "scaffold" not in p.parts
+    ]
     assert template_ymls == []
 
     ir_doc = yaml.safe_load(compiled_ir_path.read_text())
     ir_text = compiled_ir_path.read_text()
     assert "deploymentSpec" in ir_doc
     assert "promote-blessed-challenger" in ir_text
+
+
+def test_every_pipeline_scaffold_initializes_a_valid_model(tmp_path, monkeypatch):
+    """`mdk init --pipeline <template>` on each real scaffold must pass `mdk validate` (catches stale scaffolds in CI)."""
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    shutil.copytree(
+        repo_root / "templates",
+        tmp_path / "templates",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    monkeypatch.chdir(tmp_path)
+
+    from mdk.cli.init import init
+    from mdk.cli.validate import validate_model
+    from mdk.util.framework import discover_pipeline_scaffolds
+
+    scaffolds = discover_pipeline_scaffolds()
+    assert "e2e_ct_pipeline" in scaffolds
+    for template_name in scaffolds:
+        model_name = f"scaffold_{template_name}"
+        init(model_name=model_name, pipeline=template_name)
+        model_dir = tmp_path / "models" / model_name
+        assert "${" not in (model_dir / "config" / "pipeline_config.yml").read_text()
+        assert "${" not in (model_dir / "config" / "config.yml").read_text()
+        assert validate_model(model_name)["valid"] is True
+
+
+def test_core_mdk_package_never_references_concrete_templates_or_demo_names():
+    """src/mdk/ must stay template- and domain-agnostic: no catalog module, demo model, pipeline key, or image names."""
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+
+    forbidden: set[str] = set()
+    for category in (repo_root / "templates").iterdir():
+        if not category.is_dir() or category.name == "images" or category.name.startswith(("_", ".")):
+            continue
+        forbidden.update(
+            p.name for p in category.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))
+        )
+    for model_dir in (repo_root / "models").iterdir():
+        cfg_path = model_dir / "config" / "pipeline_config.yml"
+        if not cfg_path.is_file():
+            continue
+        forbidden.update({model_dir.name, model_dir.name.replace("_", "-")})
+        cfg = yaml.safe_load(cfg_path.read_text())
+        forbidden.update(cfg.get("pipelines", {}))
+        forbidden.update(img["artifact"] for img in cfg.get("images", {}).values())
+    assert {"e2e_ct_pipeline", "xgboost_sklearn", "shipment_delay_demo", "standard:latest"} <= forbidden
+
+    offenders = sorted(
+        f"{py_file.relative_to(repo_root)}: {token}"
+        for py_file in (repo_root / "src" / "mdk").rglob("*.py")
+        for token in forbidden
+        if token in py_file.read_text(encoding="utf-8")
+    )
+    assert offenders == []

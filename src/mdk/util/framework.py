@@ -16,9 +16,11 @@
 
 from __future__ import annotations
 
+import ast
 import logging
 import os
 import pathlib
+import re
 from dataclasses import dataclass
 from typing import Union
 
@@ -32,6 +34,17 @@ logger = logging.getLogger(__name__)
 AR_REPO_URL_PLACEHOLDER = "AR_REPO_URL_PLACEHOLDER"
 PIPELINE_CONFIG_BASENAME = "pipeline_config.yml"
 ACTIVE_MODEL_ENV_VAR = "MDK_ACTIVE_MODEL_DIR"
+# Lowercase snake_case model folder names under `models/` (also blocks path traversal like `../x`).
+MODEL_SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
+
+# Catalog conventions: each pipeline template lives in `templates/pipelines/<template>/`, declares the
+# slots it needs in a literal `SLOT_CONTRACTS` dict, and may ship a `scaffold/` with default model config.
+PIPELINE_TEMPLATES_DIR = pathlib.Path("templates") / "pipelines"
+SCAFFOLD_DIRNAME = "scaffold"
+SLOT_CONTRACTS_SYMBOL = "SLOT_CONTRACTS"
+# Images flagged `component_image: true` in `pipeline_config.yml` can run MDK slot components.
+COMPONENT_IMAGE_FLAG = "component_image"
+UNRESOLVED_IMAGE_ARTIFACT = "unresolved-component-image:latest"
 
 
 def get_repo_root() -> pathlib.Path:
@@ -151,22 +164,53 @@ def _resolve_active_pipeline_config_path(component_filename: str) -> pathlib.Pat
     return legacy
 
 
+def get_component_image_artifacts(pipeline_config: dict) -> list[str]:
+    """Returns the artifacts of images flagged `component_image: true` (able to run MDK slot components)."""
+    images = pipeline_config.get("images") or {}
+    return [
+        str(entry["artifact"])
+        for entry in images.values()
+        if isinstance(entry, dict) and entry.get(COMPONENT_IMAGE_FLAG) and entry.get("artifact")
+    ]
+
+
+def declares_component_images(pipeline_config: dict) -> bool:
+    """True when any image entry sets `component_image` (explicit mode); configs predating the flag set none."""
+    images = pipeline_config.get("images") or {}
+    return any(isinstance(entry, dict) and COMPONENT_IMAGE_FLAG in entry for entry in images.values())
+
+
+def image_keys_for_artifact(pipeline_config: dict, artifact: str) -> list[str]:
+    """Returns the `images:` keys whose `artifact` equals `artifact` (used for actionable error messages)."""
+    images = pipeline_config.get("images") or {}
+    return [
+        str(key)
+        for key, entry in images.items()
+        if isinstance(entry, dict) and entry.get("artifact") == artifact
+    ]
+
+
 def getTargetImage(
     component_filename: str,
     component_name: str,
 ) -> str:
-    """Returns placeholder Artifact Registry image URI for a slot component."""
+    """Returns the placeholder Artifact Registry image URI for a slot component.
+
+    Never raises: KFP also evaluates this inside running containers when it imports the component module.
+    """
     pipeline_config_filename = _resolve_active_pipeline_config_path(component_filename)
     if not pipeline_config_filename.is_file():
-        return f"{AR_REPO_URL_PLACEHOLDER}/standard:latest"
+        return f"{AR_REPO_URL_PLACEHOLDER}/{UNRESOLVED_IMAGE_ARTIFACT}"
 
     pipeline_config = mdk.config.readYAMLConfig(pipeline_config_filename)
     component_config = pipeline_config.get("components", {}).get(component_name, {})
+    component_images = get_component_image_artifacts(pipeline_config)
+    default_artifact = component_images[0] if component_images else UNRESOLVED_IMAGE_ARTIFACT
 
     if "container_specs" in component_config:
-        image_artifact = "standard:latest"
+        image_artifact = default_artifact
     else:
-        image_artifact = component_config.get("image_artifact", "standard:latest")
+        image_artifact = component_config.get("image_artifact", default_artifact)
 
     return f"{AR_REPO_URL_PLACEHOLDER}/{image_artifact}"
 
@@ -295,6 +339,63 @@ def discover_models(models_root: pathlib.Path | None = None) -> dict[str, pathli
     return discovered
 
 
+def discover_pipeline_scaffolds(
+    pipelines_root: pathlib.Path | None = None,
+) -> dict[str, pathlib.Path]:
+    """Maps pipeline template names to the `scaffold/` (default model config) they ship."""
+    root = pipelines_root or PIPELINE_TEMPLATES_DIR
+    discovered: dict[str, pathlib.Path] = {}
+    if not root.is_dir():
+        return discovered
+    for entry in sorted(root.iterdir()):
+        scaffold_dir = entry / SCAFFOLD_DIRNAME
+        if entry.is_dir() and (scaffold_dir / PIPELINE_CONFIG_BASENAME).is_file():
+            discovered[entry.name] = scaffold_dir
+    return discovered
+
+
+def read_pipeline_slot_contracts(module_path: pathlib.Path | str) -> dict[str, set[str]] | None:
+    """Statically reads the literal `SLOT_CONTRACTS` dict declared by a pipeline template module.
+
+    The module is parsed with `ast` instead of imported: importing a KFP pipeline module traces its
+    `@dsl.pipeline` DAG, which needs compiled slot components. Returns None when no contract is declared.
+    """
+    path = pathlib.Path(module_path)
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in tree.body:
+        value: ast.expr | None = None
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == SLOT_CONTRACTS_SYMBOL
+            for target in node.targets
+        ):
+            value = node.value
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == SLOT_CONTRACTS_SYMBOL
+        ):
+            value = node.value
+        if value is None:
+            continue
+        try:
+            raw = ast.literal_eval(value)
+        except (ValueError, TypeError, SyntaxError) as exc:
+            raise ValueError(
+                f"{path}: {SLOT_CONTRACTS_SYMBOL} must be a literal dict mapping slot names to parameter names."
+            ) from exc
+        if not isinstance(raw, dict) or not all(
+            isinstance(slot, str)
+            and isinstance(params, (set, frozenset, list, tuple))
+            and all(isinstance(param, str) for param in params)
+            for slot, params in raw.items()
+        ):
+            raise ValueError(
+                f"{path}: {SLOT_CONTRACTS_SYMBOL} must map slot names to collections of parameter names."
+            )
+        return {slot: set(params) for slot, params in raw.items()}
+    return None
+
+
 def resolve_model_and_pipeline(
     target: str | None = None,
     pipeline_override: str | None = None,
@@ -321,7 +422,7 @@ def resolve_model_and_pipeline(
             f"Multiple models exist ({list(models.keys())}); specify a model or pipeline name."
         )
 
-    # Direct match on model folder name (e.g. `mdk run shipment_delay_demo`)
+    # Direct match on model folder name (e.g. `mdk run <model_name>`)
     if target in models:
         model_dir = models[target]
         pipe_cfg = mdk.config.readYAMLConfig(
@@ -337,7 +438,7 @@ def resolve_model_and_pipeline(
             )
         return model_dir, chosen
 
-    # Match on pipeline key across models (e.g. `mdk run shipment_delay_e2e`)
+    # Match on pipeline key across models (e.g. `mdk run <pipeline_key>`)
     for model_dir in models.values():
         pipe_cfg = mdk.config.readYAMLConfig(
             model_dir / "config" / PIPELINE_CONFIG_BASENAME

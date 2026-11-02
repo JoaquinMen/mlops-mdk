@@ -1,0 +1,10 @@
+{
+  "track_id": "template_agnostic_cli_20261029",
+  "title": "template-agnostic-cli",
+  "type": "refactor",
+  "status": "completed",
+  "branch": "feature/template-agnostic-cli",
+  "created_at": "2026-10-29T15:05:00Z",
+  "updated_at": "2026-10-29T15:40:00Z",
+  "description": "Make src/mdk template-agnostic: pipeline templates own SLOT_CONTRACTS and scaffold/, mdk init --from re-roots names, component images are declared in config, and CI guards src/mdk against catalog or demo names."
+}
