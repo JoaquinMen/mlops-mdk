@@ -262,7 +262,7 @@ class VertexAIModelRegistryProvider(ModelRegistryProvider):
                 version_aliases=cfg.model_version_aliases,
                 version_description=cfg.model_version_description,
                 labels=cfg.model_labels,
-                is_default_version=True,
+                is_default_version=cfg.is_default_version,
             )
             display_name = uploaded_model.display_name
             version_id = uploaded_model.version_id

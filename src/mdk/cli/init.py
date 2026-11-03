@@ -292,17 +292,20 @@ def _clone_from_existing_model(
         gen_cfg: dict[str, Any] = yaml.safe_load(gen_text) or {}
         gen_subs: list[tuple[str, str]] = []
         model_scoped_fields = (
-            (("general",), "model_name", "Vertex AI Model Registry"),
-            (("deployment",), "endpoint_name", "Vertex AI Endpoint"),
-            (("model_monitoring",), "model_monitor_display_name", "Model Monitor"),
-            (("model_monitoring",), "model_monitor_job_display_name", "Model Monitoring job"),
+            (("general",), "model_name", "Vertex AI Model Registry", "-"),
+            (("deployment",), "endpoint_name", "Vertex AI Endpoint", "-"),
+            (("model_monitoring",), "model_monitor_display_name", "Model Monitor", "-"),
+            (("model_monitoring",), "model_monitor_job_display_name", "Model Monitoring job", "-"),
+            (("feature_store",), "feature_group_id", "Vertex AI Feature Group", "_"),
+            (("feature_store",), "online_store_name", "Feature Online Store", "_"),
+            (("feature_store",), "feature_view_id", "Feature View", "_"),
         )
-        for section_path, field, label in model_scoped_fields:
+        for section_path, field, label, default_sep in model_scoped_fields:
             section = _get_section(gen_cfg, *section_path)
             old_value = section.get(field) if section is not None else None
             if section is None or not isinstance(old_value, str) or not old_value:
                 continue
-            new_value = rebase(old_value, "-")
+            new_value = rebase(old_value, default_sep)
             if new_value != old_value:
                 section[field] = new_value
                 gen_subs.append(_replace_value_sub(field, old_value, new_value))

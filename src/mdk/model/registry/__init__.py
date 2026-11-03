@@ -285,6 +285,112 @@ def get_vertex_ai_model_resource_name_and_version_for_inference(
     return resource_name, version_id
 
 
+def import_model_evaluation_to_vertex(
+    model_resource_name: str,
+    project_id: str,
+    region: str,
+    metrics: Dict[str, Any],
+    display_name: str = "mdk-model-evaluation",
+    pipeline_job_id: Optional[str] = None,
+    feature_lineage: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    """Imports evaluation metrics onto a Vertex AI Model Registry version."""
+    _ = project_id
+    from google.cloud import aiplatform_v1
+    from google.protobuf import struct_pb2
+
+    api_endpoint = f"{region}-aiplatform.googleapis.com"
+    client = aiplatform_v1.ModelServiceClient(
+        client_options={"api_endpoint": api_endpoint}
+    )
+
+    eval_struct = struct_pb2.Struct()
+    scalar_payload: Dict[str, Any] = {}
+    for k, v in (metrics or {}).items():
+        if isinstance(v, (int, float, str, bool)):
+            scalar_payload[str(k)] = v
+    if "auRoc" not in scalar_payload and "roc_auc" in scalar_payload:
+        scalar_payload["auRoc"] = float(scalar_payload["roc_auc"])
+    eval_struct.update(scalar_payload)
+
+    metadata_struct = struct_pb2.Struct()
+    meta_payload: Dict[str, Any] = {
+        "framework": "mdk-lightweight",
+    }
+    if pipeline_job_id:
+        meta_payload["pipeline_job_id"] = str(pipeline_job_id)
+    if feature_lineage:
+        for k, v in feature_lineage.items():
+            if isinstance(v, (int, float, str, bool)):
+                meta_payload[str(k)] = v
+    metadata_struct.update(meta_payload)
+
+    model_eval = aiplatform_v1.ModelEvaluation(
+        display_name=display_name,
+        metrics_schema_uri=(
+            "gs://google-cloud-aiplatform/schema/modelevaluation/"
+            "classification_metrics_1.0.0.yaml"
+        ),
+        metrics=struct_pb2.Value(struct_value=eval_struct),
+        metadata=struct_pb2.Value(struct_value=metadata_struct),
+    )
+    response = client.import_model_evaluation(
+        parent=model_resource_name,
+        model_evaluation=model_eval,
+    )
+    logger.info(
+        f"Imported ModelEvaluation '{response.name}' onto Vertex AI Model '{model_resource_name}'."
+    )
+    return response.name
+
+
+def upload_model_card(
+    artifact_folder_uri: str,
+    model_name: str,
+    model_resource_name: str,
+    aliases: list[str],
+    metrics: Dict[str, Any],
+    feature_lineage: Optional[Dict[str, Any]] = None,
+    pipeline_job_id: Optional[str] = None,
+    git_commit: Optional[str] = None,
+    git_branch: Optional[str] = None,
+) -> str:
+    """Uploads `model_card.json` alongside model artifacts in GCS."""
+    import datetime
+    import json
+    import tempfile
+    from pathlib import Path
+
+    import mdk.util.storage
+
+    card_payload = {
+        "schema_version": "1.0.0",
+        "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "model_details": {
+            "model_name": model_name,
+            "vertex_model_resource_name": model_resource_name,
+            "version_aliases": list(aliases),
+            "artifact_folder_uri": artifact_folder_uri,
+            "pipeline_job_id": pipeline_job_id or "",
+            "git_commit": git_commit or "",
+            "git_branch": git_branch or "",
+        },
+        "feature_store_lineage": feature_lineage or {},
+        "evaluation_metrics": metrics or {},
+    }
+
+    dest_uri = f"{artifact_folder_uri.rstrip('/')}/model_card.json"
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        local_card = Path(tmp_dir) / "model_card.json"
+        local_card.write_text(
+            json.dumps(card_payload, indent=2, sort_keys=True), encoding="utf-8"
+        )
+        mdk.util.storage.upload(str(local_card), dest_uri, mkdir=True)
+
+    logger.info(f"Uploaded model card to {dest_uri}")
+    return dest_uri
+
+
 # Define what symbols are exposed when 'from mdk.model.registry import *' is used.
 __all__ = [
     "RegistryAppConfig",
@@ -293,6 +399,8 @@ __all__ = [
     "get_emr_model_object",
     "get_vertex_ai_model_object_for_inference",
     "get_vertex_ai_model_resource_name_and_version_for_inference",
+    "import_model_evaluation_to_vertex",
+    "upload_model_card",
     "ExpandedModelRegistryClient",
 ]
 

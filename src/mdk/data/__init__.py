@@ -19,9 +19,27 @@ from mdk.data.db import (
     getDataframeFromBigQuery,
     getDataFrameFromFeatureStore,
 )
+from mdk.data.feature_store import (
+    FeatureContract,
+    FeatureSpec,
+    attach_kfp_dataset_lineage,
+    build_lineage_metadata,
+    build_point_in_time_sql,
+    fetch_online_features,
+    fetch_point_in_time_training_df,
+    get_or_create_feature_group,
+)
 
 __all__ = [
     "DatasetHandler",
+    "FeatureContract",
+    "FeatureSpec",
+    "attach_kfp_dataset_lineage",
+    "build_lineage_metadata",
+    "build_point_in_time_sql",
+    "fetch_online_features",
+    "fetch_point_in_time_training_df",
     "getDataframeFromBigQuery",
     "getDataFrameFromFeatureStore",
+    "get_or_create_feature_group",
 ]

@@ -169,6 +169,46 @@ def evaluate(
 
     scalar_metrics.log_metric("is_blessed", 1.0 if blessed else 0.0)
 
+    test_meta = dict(getattr(test_dataset, "metadata", {}) or {})
+    lineage_keys = (
+        "feature_group_id",
+        "source_bq_uri",
+        "feature_contract_sha256",
+        "point_in_time_correct",
+        "dataplex_lineage_enabled",
+    )
+    feature_lineage = {k: test_meta[k] for k in lineage_keys if k in test_meta}
+    if isinstance(getattr(scalar_metrics, "metadata", None), dict):
+        scalar_metrics.metadata.update(feature_lineage)
+
+    if bool(eval_cfg.get("stage_challenger_in_registry", False)):
+        try:
+            from mdk.model.registry.models import RegistryAppConfig
+
+            stage_cfg = RegistryAppConfig.from_yaml_files(
+                gcp_config_path=gcp_config_filename,
+                general_config_path=general_config_filename,
+            )
+            serving_img = (
+                stage_cfg.metadata.vertex_mr.serving_container_image_uri
+                or "tabular-serving:latest"
+            )
+            if "/" not in serving_img:
+                stage_cfg.metadata.vertex_mr.serving_container_image_uri = (
+                    f"{stage_cfg.gcp.artifact_registry_repo.rstrip('/')}/{serving_img}"
+                )
+            stage_cfg.metadata.vertex_mr.model_version_aliases = ["challenger"]
+            stage_cfg.metadata.vertex_mr.is_default_version = False
+            staged_res = mdk.model.registry.upload_model(
+                config=stage_cfg,
+                artifact_folder_uri=trained_model.uri,
+                performance_metrics_summary=challenger_metrics,
+            )
+            if isinstance(getattr(scalar_metrics, "metadata", None), dict):
+                scalar_metrics.metadata["staged_challenger_resource_name"] = staged_res
+        except Exception as stage_err:
+            logger.warning("Optional Challenger staging skipped: %s", stage_err)
+
     # KFP v2 OutputPath(bool) strictly requires lowercase "true" or "false"
     out_flag = pathlib.Path(is_blessed)
     out_flag.parent.mkdir(parents=True, exist_ok=True)
