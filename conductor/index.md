@@ -24,6 +24,7 @@ Welcome to the **Agnostic MLOps & Continuous Training Framework (`fedex-mlops` /
 | :--- | :--- | :--- | :--- |
 | `[x]` **Completed** | `demo_end2end_ct_drift_20261027` | **demo-end2end-ct-drift** | [Track Index](./tracks/demo_end2end_ct_drift_20261027/index.md) · [Spec](./tracks/demo_end2end_ct_drift_20261027/spec.md) · [Plan](./tracks/demo_end2end_ct_drift_20261027/plan.md) · [Metadata](./tracks/demo_end2end_ct_drift_20261027/metadata.json) |
 | `[x]` **Completed** | `template_agnostic_cli_20261029` | **template-agnostic-cli** | [Track Index](./tracks/template_agnostic_cli_20261029/index.md) · [Spec](./tracks/template_agnostic_cli_20261029/spec.md) · [Plan](./tracks/template_agnostic_cli_20261029/plan.md) · [Metadata](./tracks/template_agnostic_cli_20261029/metadata.json) |
+| `[x]` **Completed** | `observability_governance_feature_store_20261103` | **observability-governance-feature-store** | [Track Index](./tracks/observability_governance_feature_store_20261103/index.md) · [Spec](./tracks/observability_governance_feature_store_20261103/spec.md) · [Plan](./tracks/observability_governance_feature_store_20261103/plan.md) · [Metadata](./tracks/observability_governance_feature_store_20261103/metadata.json) |
 
 ---
 
@@ -37,12 +38,14 @@ Welcome to the **Agnostic MLOps & Continuous Training Framework (`fedex-mlops` /
 - [`src/mdk/cli/infra.py`](../src/mdk/cli/infra.py) — Single-command Terraform Lite + Cloud Run CT bootstrapper (`mdk infra up` / `destroy`).
 - [`src/mdk/cli/run.py`](../src/mdk/cli/run.py) — Cloud Build / `--skip-image-build` image resolution, isolated `.build/` KFP compiler, Vertex AI `PipelineJob` + `PipelineJobSchedule` submission, and `$GITHUB_STEP_SUMMARY` reporter.
 - [`src/mdk/util/framework.py`](../src/mdk/util/framework.py) — `ModelPaths`, dynamic slot resolution (`MDK_ACTIVE_MODEL_DIR`), static `SLOT_CONTRACTS` reader, scaffold discovery, and `component_image` resolution.
+- [`src/mdk/data/feature_store.py`](../src/mdk/data/feature_store.py) — Domain-agnostic `FeatureContract`, Point-in-Time (`AS OF`) SQL builder, BigQuery-backed Vertex AI `FeatureGroup` / `FeatureView` helpers, and KFP `Dataset` lineage stamping.
+- [`src/mdk/model/registry/__init__.py`](../src/mdk/model/registry/__init__.py) — Model Registry facade including `import_model_evaluation_to_vertex` and `upload_model_card`.
 - [`src/mdk/model/registry/strategies.py`](../src/mdk/model/registry/strategies.py) — Native Vertex AI Model Registry `AliasModelStrategy` (`champion` / `challenger`).
 
 ### Composable Slot Catalog & Single KFP Pipeline (`templates/`)
 - **Pipeline Template**: [`templates/pipelines/e2e_ct_pipeline/pipeline.py`](../templates/pipelines/e2e_ct_pipeline/pipeline.py) (`preprocess -> train -> evaluate -> dsl.If(is_blessed == True) [serve -> monitor]`) with its `SLOT_CONTRACTS` and [`scaffold/`](../templates/pipelines/e2e_ct_pipeline/scaffold/pipeline_config.yml) (default model config for `mdk init`).
 - **Slots**:
-  - `preprocess`: [`templates/preprocessing/bq_tabular/component.py`](../templates/preprocessing/bq_tabular/component.py)
+  - `preprocess`: [`templates/preprocessing/bq_tabular/component.py`](../templates/preprocessing/bq_tabular/component.py) and [`templates/preprocessing/vertex_feature_store/component.py`](../templates/preprocessing/vertex_feature_store/component.py) (see [`README_FEATURE_STORE_GOVERNANCE_DEMO.md`](../README_FEATURE_STORE_GOVERNANCE_DEMO.md))
   - `train`: [`templates/training/xgboost_sklearn/component.py`](../templates/training/xgboost_sklearn/component.py) and [`templates/training/random_forest_sklearn/component.py`](../templates/training/random_forest_sklearn/component.py) (see [`README_RANDOM_FOREST_DEMO.md`](../README_RANDOM_FOREST_DEMO.md))
   - `evaluate`: [`templates/evaluation/champion_challenger/component.py`](../templates/evaluation/champion_challenger/component.py)
   - `serve`: [`templates/serving/vertex_online_endpoint/component.py`](../templates/serving/vertex_online_endpoint/component.py)

@@ -61,3 +61,28 @@ variable "github_repository" {
   type        = string
   default     = "JoaquinMen/mlops-mdk"
 }
+
+variable "feature_store_config" {
+  description = "Optional BigQuery-backed Vertex AI Feature Store settings."
+  type = object({
+    enabled               = optional(bool, false)
+    create_seed_bq_table  = optional(bool, false)
+    source_table_id       = optional(string, "")
+    feature_group_id      = optional(string, "")
+    entity_id_columns     = optional(list(string), [])
+    feature_timestamp_col = optional(string, "feature_timestamp")
+    features = optional(list(object({
+      name    = string
+      bq_type = optional(string, "FLOAT")
+    })), [])
+    target_column = optional(object({
+      name    = string
+      bq_type = optional(string, "INTEGER")
+    }), null)
+    enable_online_store = optional(bool, false)
+    online_store_name   = optional(string, "")
+    feature_view_id     = optional(string, "")
+    online_sync_cron    = optional(string, "0 * * * *")
+  })
+  default = {}
+}

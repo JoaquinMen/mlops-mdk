@@ -1,0 +1,10 @@
+{
+  "track_id": "observability_governance_feature_store_20261103",
+  "title": "observability-governance-feature-store",
+  "type": "feature",
+  "status": "completed",
+  "branch": "feature/observability-governance-feature-store",
+  "created_at": "2026-11-03T14:20:00Z",
+  "updated_at": "2026-11-03T14:35:00Z",
+  "description": "Add domain- and template-agnostic Observability (Vertex MLMD & Dataplex lineage), Governance (Model Registry Evaluations tab, Challenger staging, and GCS JSON Model Cards), and Native Vertex AI Feature Store (zero-copy BigQuery FeatureGroup & point-in-time AS OF joins) across MDK core, Terraform Lite, and composable 5-slot templates."
+}

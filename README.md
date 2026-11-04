@@ -75,10 +75,14 @@ fedex-mlops/
 │   ├── images/
 │   │   ├── standard/Dockerfile            # Shared KFP v2 Python component runtime
 │   │   └── serving/                       # FastAPI named-JSON prediction container
-│   ├── preprocessing/bq_tabular/          # Chronological BigQuery train/val/test splitter
-│   ├── training/xgboost_sklearn/          # Unified ColumnTransformer + XGBClassifier trainer
-│   ├── evaluation/champion_challenger/    # Champion vs Challenger ROC-AUC blessing gate
-│   ├── serving/vertex_online_endpoint/    # Vertex Model Registry champion upload & Endpoint deploy
+│   ├── preprocessing/
+│   │   ├── bq_tabular/                    # Chronological BigQuery train/val/test splitter + lineage
+│   │   └── vertex_feature_store/          # Zero-copy Vertex AI FeatureGroup + Point-in-Time AS OF join
+│   ├── training/
+│   │   ├── xgboost_sklearn/               # Unified ColumnTransformer + XGBClassifier trainer
+│   │   └── random_forest_sklearn/         # Drop-in RandomForestClassifier trainer
+│   ├── evaluation/champion_challenger/    # Champion vs Challenger ROC-AUC blessing gate + lineage
+│   ├── serving/vertex_online_endpoint/    # Model Registry @champion, Evaluations tab & model_card.json
 │   ├── monitoring/vertex_drift_monitor/   # Vertex Model Monitoring v2 + GCS retraining registration
 │   └── pipelines/e2e_ct_pipeline/         # Canonical 5-slot Kubeflow Pipeline template
 │       ├── pipeline.py                    # KFP DAG + SLOT_CONTRACTS (enforced by `mdk validate`)
@@ -175,7 +179,9 @@ uv run mdk rm customs_clearance_eta        # asks for confirmation (pass --yes i
 
 `mdk rm` deletes only `models/<model_name>/` (`config/`, `state/`, compiled `.build/`). Shared `templates/` modules, other models, and Google Cloud resources (Model Registry, Endpoints, Model Monitors, schedules) are left untouched.
 
-> **Step-by-Step Client Demo Walkthrough (Random Forest)**: See [`README_RANDOM_FOREST_DEMO.md`](./README_RANDOM_FOREST_DEMO.md) for a complete, copy-pasteable guide showing how to plug in a new `RandomForestClassifier` model (`shipment_delay_rf`)—or run a head-to-head Challenger bake-off against XGBoost—while keeping the single KFP pipeline, online serving container, drift monitoring, and Cloud Run Continuous Training loop 100% unchanged.
+> **Step-by-Step Client Demo Walkthroughs**:
+> - **Random Forest Onboarding**: See [`README_RANDOM_FOREST_DEMO.md`](./README_RANDOM_FOREST_DEMO.md) for a copy-pasteable guide showing how to plug in a new `RandomForestClassifier` model (`shipment_delay_rf`)—or run a head-to-head Challenger bake-off against XGBoost—while keeping the single KFP pipeline, online serving container, drift monitoring, and Cloud Run Continuous Training loop 100% unchanged.
+> - **Observability, Governance & Native Vertex AI Feature Store**: See [`README_FEATURE_STORE_GOVERNANCE_DEMO.md`](./README_FEATURE_STORE_GOVERNANCE_DEMO.md) for an end-to-end walkthrough of BigQuery-to-Endpoint ML Metadata lineage, BigQuery-backed Vertex AI Feature Groups with Point-in-Time `AS OF` joins, Model Registry `Evaluations` tab metrics, and automated GCS `model_card.json` provenance.
 
 ---
 

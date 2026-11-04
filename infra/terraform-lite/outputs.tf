@@ -52,3 +52,13 @@ output "github_workload_identity_provider" {
   description = "Workload Identity Federation provider resource name for GitHub Actions OIDC."
   value       = google_iam_workload_identity_pool_provider.github_provider.name
 }
+
+output "feature_group_resource_name" {
+  description = "Vertex AI Feature Group resource ID (null when disabled)."
+  value       = try(google_vertex_ai_feature_group.mdk_feature_group[0].id, null)
+}
+
+output "feature_online_store_name" {
+  description = "Optional Vertex AI Feature Online Store name (null when disabled)."
+  value       = try(google_vertex_ai_feature_online_store.mdk_online_store[0].name, null)
+}
