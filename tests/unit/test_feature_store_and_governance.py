@@ -344,12 +344,21 @@ def test_vertex_feature_store_slot_and_end_to_end_governance_lineage(tmp_path):
         )
         return "projects/123/locations/us-central1/models/777@2"
 
+    fake_stage_eval_client = MagicMock()
+    fake_stage_eval_client.import_model_evaluation.return_value = SimpleNamespace(
+        name="projects/123/locations/us-central1/models/777/evaluations/eval-stage-2"
+    )
+
     with (
         patch(
             "mdk.model.registry.get_model_uri_for_inference",
             side_effect=ValueError("Cold start"),
         ),
         patch("mdk.model.registry.upload_model", side_effect=fake_stage_upload),
+        patch(
+            "google.cloud.aiplatform_v1.ModelServiceClient",
+            return_value=fake_stage_eval_client,
+        ),
     ):
         evaluate.python_func(
             gcp_config_filename=str(gcp_cfg_path),
@@ -366,6 +375,9 @@ def test_vertex_feature_store_slot_and_end_to_end_governance_lineage(tmp_path):
     assert scalar_art.metadata["feature_group_id"] == "shipment_delay_demo_fg"
     assert staged_calls == [{"aliases": ["challenger"], "is_default_version": False}]
     assert scalar_art.metadata["staged_challenger_resource_name"] == "projects/123/locations/us-central1/models/777@2"
+    fake_stage_eval_client.import_model_evaluation.assert_called_once()
+    stage_eval_kwargs = fake_stage_eval_client.import_model_evaluation.call_args.kwargs
+    assert stage_eval_kwargs["parent"] == "projects/123/locations/us-central1/models/777@2"
 
     reg_model_art = _fake_kfp_artifact(str(tmp_path / "reg_model"))
     serving_target_art = _fake_kfp_artifact(str(tmp_path / "serving_target"))
@@ -377,7 +389,7 @@ def test_vertex_feature_store_slot_and_end_to_end_governance_lineage(tmp_path):
     with (
         patch(
             "mdk.model.registry.upload_model",
-            return_value="projects/123/locations/us-central1/models/777",
+            return_value="projects/123/locations/us-central1/models/777@3",
         ),
         patch(
             "mdk.model.deployment.deploy_model",
@@ -399,7 +411,23 @@ def test_vertex_feature_store_slot_and_end_to_end_governance_lineage(tmp_path):
             serving_target=serving_target_art,
         )
 
+    from google.protobuf import json_format
+
     fake_eval_client.import_model_evaluation.assert_called_once()
+    champ_eval_kwargs = fake_eval_client.import_model_evaluation.call_args.kwargs
+    assert champ_eval_kwargs["parent"] == "projects/123/locations/us-central1/models/777@3"
+    champ_metrics_dict = json_format.MessageToDict(
+        champ_eval_kwargs["model_evaluation"]._pb.metrics.struct_value
+    )
+    assert set(champ_metrics_dict.keys()) == {
+        "auRoc",
+        "auPrc",
+        "logLoss",
+        "confidenceMetrics",
+        "confusionMatrix",
+    }
+    assert len(champ_metrics_dict["confidenceMetrics"]) == 21
+    assert len(champ_metrics_dict["confusionMatrix"]["rows"]) == 2
     assert (
         reg_model_art.metadata["model_evaluation_resource_name"]
         == "projects/123/locations/us-central1/models/777/evaluations/eval-901"

@@ -1,12 +1,14 @@
 """Composable `evaluate` slot module: Champion vs. Challenger governance gate on held-out test set."""
 
+import json
 import logging
 import os
 import pathlib
 import tempfile
-from typing import Optional
+from typing import Any, Optional
 
 import joblib
+import numpy as np
 import pandas as pd
 from kfp import dsl
 from kfp.dsl import (
@@ -19,8 +21,10 @@ from kfp.dsl import (
     OutputPath,
 )
 from sklearn.metrics import (
+    average_precision_score,
     confusion_matrix,
     f1_score,
+    log_loss,
     precision_score,
     recall_score,
     roc_auc_score,
@@ -86,9 +90,12 @@ def evaluate(
 
     challenger_probs = challenger_model.predict_proba(X_test)[:, 1]
     challenger_preds = (challenger_probs >= 0.5).astype(int)
+    clipped_probs = np.clip(challenger_probs, 1e-15, 1.0 - 1e-15)
 
     challenger_metrics = {
         "roc_auc": float(roc_auc_score(y_test, challenger_probs)),
+        "au_prc": float(average_precision_score(y_test, challenger_probs)),
+        "log_loss": float(log_loss(y_test, clipped_probs, labels=[0, 1])),
         "f1": float(f1_score(y_test, challenger_preds, zero_division=0)),
         "precision": float(precision_score(y_test, challenger_preds, zero_division=0)),
         "recall": float(recall_score(y_test, challenger_preds, zero_division=0)),
@@ -96,8 +103,57 @@ def evaluate(
     for m_name, m_val in challenger_metrics.items():
         scalar_metrics.log_metric(m_name, round(m_val, 6))
 
+    configured_labels = eval_cfg.get("class_labels")
+    if isinstance(configured_labels, list) and len(configured_labels) == 2:
+        class_labels = [str(lbl) for lbl in configured_labels]
+    else:
+        est_classes = getattr(challenger_model, "classes_", None)
+        if est_classes is not None and len(est_classes) == 2:
+            class_labels = [str(c) for c in est_classes]
+        else:
+            class_labels = ["0", "1"]
+
     cm = confusion_matrix(y_test, challenger_preds, labels=[0, 1])
-    classification_metrics.log_confusion_matrix(["on_time", "delayed"], cm.tolist())
+    classification_metrics.log_confusion_matrix(class_labels, cm.tolist())
+
+    y_true_arr = y_test.to_numpy()
+    thresholds = [round(float(t), 2) for t in np.linspace(0.0, 0.95, 20)] + [0.99]
+    confidence_curve: list[dict[str, Any]] = []
+    for thr in thresholds:
+        preds_thr = (challenger_probs >= thr).astype(int)
+        tp = int(np.sum((preds_thr == 1) & (y_true_arr == 1)))
+        fp = int(np.sum((preds_thr == 1) & (y_true_arr == 0)))
+        fn = int(np.sum((preds_thr == 0) & (y_true_arr == 1)))
+        tn = int(np.sum((preds_thr == 0) & (y_true_arr == 0)))
+        prec_thr = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+        rec_thr = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+        f1_thr = (
+            (2.0 * prec_thr * rec_thr) / (prec_thr + rec_thr)
+            if (prec_thr + rec_thr) > 0
+            else 0.0
+        )
+        fpr_thr = fp / (fp + tn) if (fp + tn) > 0 else 0.0
+        confidence_curve.append(
+            {
+                "confidenceThreshold": thr,
+                "recall": round(rec_thr, 6),
+                "precision": round(prec_thr, 6),
+                "f1Score": round(f1_thr, 6),
+                "falsePositiveRate": round(fpr_thr, 6),
+                "truePositiveCount": tp,
+                "falsePositiveCount": fp,
+                "falseNegativeCount": fn,
+                "trueNegativeCount": tn,
+            }
+        )
+
+    vertex_confusion_matrix: dict[str, Any] = {
+        "annotationSpecs": [
+            {"id": "0", "displayName": class_labels[0]},
+            {"id": "1", "displayName": class_labels[1]},
+        ],
+        "rows": [[int(v) for v in row] for row in cm.tolist()],
+    }
 
     primary_metric = eval_cfg.get("primary_metric", "roc_auc")
     higher_is_better = bool(eval_cfg.get("higher_is_better", True))
@@ -180,6 +236,8 @@ def evaluate(
     feature_lineage = {k: test_meta[k] for k in lineage_keys if k in test_meta}
     if isinstance(getattr(scalar_metrics, "metadata", None), dict):
         scalar_metrics.metadata.update(feature_lineage)
+        scalar_metrics.metadata["confidence_metrics_json"] = json.dumps(confidence_curve)
+        scalar_metrics.metadata["confusion_matrix_json"] = json.dumps(vertex_confusion_matrix)
 
     if bool(eval_cfg.get("stage_challenger_in_registry", False)):
         try:
@@ -206,6 +264,40 @@ def evaluate(
             )
             if isinstance(getattr(scalar_metrics, "metadata", None), dict):
                 scalar_metrics.metadata["staged_challenger_resource_name"] = staged_res
+            try:
+                mdk.model.registry.import_model_evaluation_to_vertex(
+                    model_resource_name=staged_res,
+                    project_id=stage_cfg.gcp.project_id,
+                    region=stage_cfg.gcp.region,
+                    metrics=challenger_metrics,
+                    display_name="mdk-challenger-evaluation",
+                    feature_lineage=feature_lineage,
+                    confidence_metrics=confidence_curve,
+                    confusion_matrix=vertex_confusion_matrix,
+                )
+            except Exception as stage_eval_err:
+                logger.warning(
+                    "Staged Challenger ModelEvaluation import skipped: %s",
+                    stage_eval_err,
+                    exc_info=True,
+                )
+            try:
+                mdk.model.registry.upload_model_card(
+                    artifact_folder_uri=trained_model.uri,
+                    model_name=stage_cfg.metadata.vertex_mr.model_name,
+                    model_resource_name=staged_res,
+                    aliases=["challenger"],
+                    metrics=challenger_metrics,
+                    feature_lineage=feature_lineage,
+                    git_commit=stage_cfg.metadata.expanded_mr.git_commit_hash,
+                    git_branch=stage_cfg.metadata.expanded_mr.git_branch,
+                )
+            except Exception as stage_card_err:
+                logger.warning(
+                    "Staged Challenger Model Card upload skipped: %s",
+                    stage_card_err,
+                    exc_info=True,
+                )
         except Exception as stage_err:
             logger.warning("Optional Challenger staging skipped: %s", stage_err)
 
