@@ -267,9 +267,23 @@ class VertexAIModelRegistryProvider(ModelRegistryProvider):
             display_name = uploaded_model.display_name
             version_id = uploaded_model.version_id
             model_resource_name = uploaded_model.resource_name
+            raw_versioned_name = getattr(
+                uploaded_model, "versioned_resource_name", None
+            )
+            versioned_resource_name = (
+                raw_versioned_name
+                if isinstance(raw_versioned_name, str) and raw_versioned_name
+                else (
+                    f"{model_resource_name}@{version_id}"
+                    if isinstance(version_id, str)
+                    and version_id
+                    and "@" not in model_resource_name
+                    else model_resource_name
+                )
+            )
             logger.info(
                 f"Successfully uploaded model '{display_name}' "
-                f"(resource name: {model_resource_name}, version: {version_id}) to Vertex AI."
+                f"(resource name: {versioned_resource_name}, version: {version_id}) to Vertex AI."
             )
 
         except Exception as e:
@@ -325,7 +339,7 @@ class VertexAIModelRegistryProvider(ModelRegistryProvider):
                 new_aliases=[formatted_model_semantic_version], version=version_id
             )
 
-        return model_resource_name
+        return versioned_resource_name
 
     def delete_version(self, model_resource: aiplatform.Model):
         """

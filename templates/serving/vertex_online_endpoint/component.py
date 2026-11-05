@@ -1,5 +1,6 @@
 """Composable `serve` slot module: registers blessed Challenger as `champion` and deploys to Vertex AI Endpoint."""
 
+import json
 import logging
 
 from kfp import dsl
@@ -111,6 +112,22 @@ def serve(
         for k, v in metrics_summary.items()
         if isinstance(v, (int, float)) and not isinstance(v, bool)
     }
+    confidence_metrics = None
+    raw_conf_json = metrics_summary.get("confidence_metrics_json")
+    if isinstance(raw_conf_json, str) and raw_conf_json:
+        try:
+            confidence_metrics = json.loads(raw_conf_json)
+        except ValueError:
+            confidence_metrics = None
+
+    confusion_matrix_payload = None
+    raw_cm_json = metrics_summary.get("confusion_matrix_json")
+    if isinstance(raw_cm_json, str) and raw_cm_json:
+        try:
+            confusion_matrix_payload = json.loads(raw_cm_json)
+        except ValueError:
+            confusion_matrix_payload = None
+
     try:
         eval_res_name = mdk.model.registry.import_model_evaluation_to_vertex(
             model_resource_name=model_resource_name,
@@ -119,11 +136,15 @@ def serve(
             metrics=numeric_metrics,
             pipeline_job_id=pipeline_job_name,
             feature_lineage=feature_lineage,
+            confidence_metrics=confidence_metrics,
+            confusion_matrix=confusion_matrix_payload,
         )
         if eval_res_name:
             registered_model.metadata["model_evaluation_resource_name"] = eval_res_name
     except Exception as eval_err:
-        logger.debug("Best-effort ModelEvaluation import skipped: %s", eval_err)
+        logger.warning(
+            "Best-effort ModelEvaluation import skipped: %s", eval_err, exc_info=True
+        )
 
     try:
         card_uri = mdk.model.registry.upload_model_card(
@@ -139,7 +160,9 @@ def serve(
         )
         registered_model.metadata["model_card_uri"] = card_uri
     except Exception as card_err:
-        logger.debug("Best-effort Model Card upload skipped: %s", card_err)
+        logger.warning(
+            "Best-effort Model Card upload skipped: %s", card_err, exc_info=True
+        )
 
     logger.info(
         "Promoted new Champion (%s) and deployed 100%% traffic to Endpoint (%s).",

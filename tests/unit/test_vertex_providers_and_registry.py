@@ -65,6 +65,116 @@ def test_registry_upload_and_inference_uri_facade_lite_mode():
     assert uri == "gs://fedex-mlops-dev-mdk-data/models/v1"
 
 
+def test_vertex_provider_upload_returns_versioned_resource_name_and_strict_eval_schema():
+    """Verifies upload() returns models/{id}@{version_id} and import_model_evaluation_to_vertex obeys classification_metrics_1.0.0.yaml."""
+    from google.protobuf import json_format
+
+    from mdk.model.registry import import_model_evaluation_to_vertex
+    from mdk.model.registry.providers.vertex import VertexAIModelRegistryProvider
+
+    gcp_cfg = GCPConfig(
+        project_id="fedex-mlops",
+        region="us-central1",
+        pipeline_service_account="sa@fedex-mlops.iam.gserviceaccount.com",
+        data_bucket="fedex-mlops-dev-mdk-data",
+        pipeline_staging_dir="gs://fedex-mlops-dev-mdk-data/staging",
+        artifact_registry_repo="us-central1-docker.pkg.dev/fedex-mlops/ml-pipelines-repo",
+        experiment_name="exp",
+        deployment_environment="dev",
+    )
+    reg_cfg = RegistryAppConfig(
+        gcp=gcp_cfg,
+        metadata=ModelRegistryConfig(
+            vertex_ai_model_registry_settings=VertexAISettings(
+                model_name="shipment-delay-predictor",
+                serving_container_image_uri="us-central1-docker.pkg.dev/fedex-mlops/ml-pipelines-repo/tabular-serving:latest",
+                model_version_aliases=["champion"],
+            ),
+            expanded_model_registry_settings=ExpandedModelRegistrySettings(),
+        ),
+    )
+
+    fake_uploaded = MagicMock()
+    fake_uploaded.display_name = "shipment-delay-predictor"
+    fake_uploaded.version_id = "7"
+    fake_uploaded.resource_name = "projects/111/locations/us-central1/models/555"
+    fake_uploaded.versioned_resource_name = "projects/111/locations/us-central1/models/555@7"
+
+    with (
+        patch("mdk.model.registry.providers.vertex.aiplatform.init"),
+        patch(
+            "mdk.model.registry.providers.vertex.aiplatform.Model.list",
+            return_value=[],
+        ),
+        patch(
+            "mdk.model.registry.providers.vertex.aiplatform.Model.upload",
+            return_value=fake_uploaded,
+        ),
+    ):
+        provider = VertexAIModelRegistryProvider(
+            project_id="fedex-mlops",
+            region="us-central1",
+            expanded_model_registry_endpoint=None,
+            app_config_for_upload=reg_cfg,
+        )
+        uploaded_name = provider.upload(
+            artifact_folder_uri="gs://fedex-mlops-dev-mdk-data/models/v7",
+            performance_metrics={"roc_auc": 0.912},
+            pipeline_job_id="run-77",
+        )
+
+    assert uploaded_name == "projects/111/locations/us-central1/models/555@7"
+
+    eval_resp = MagicMock()
+    eval_resp.name = "projects/111/locations/us-central1/models/555/evaluations/999"
+    fake_eval_client = MagicMock()
+    fake_eval_client.import_model_evaluation.return_value = eval_resp
+    with patch(
+        "google.cloud.aiplatform_v1.ModelServiceClient",
+        return_value=fake_eval_client,
+    ):
+        eval_name = import_model_evaluation_to_vertex(
+            model_resource_name=uploaded_name,
+            project_id="fedex-mlops",
+            region="us-central1",
+            metrics={
+                "roc_auc": 0.912,
+                "au_prc": 0.874,
+                "log_loss": 0.289,
+                "f1": 0.84,
+                "precision": 0.86,
+                "recall": 0.82,
+                "champion_roc_auc": 0.881,
+                "is_blessed": 1.0,
+            },
+            pipeline_job_id="run-77",
+            feature_lineage={"feature_group_id": "fg_1"},
+        )
+
+    assert eval_name == "projects/111/locations/us-central1/models/555/evaluations/999"
+    call_kwargs = fake_eval_client.import_model_evaluation.call_args.kwargs
+    assert call_kwargs["parent"] == "projects/111/locations/us-central1/models/555@7"
+    sent_eval = call_kwargs["model_evaluation"]
+    metrics_dict = json_format.MessageToDict(sent_eval._pb.metrics.struct_value)
+    metadata_dict = json_format.MessageToDict(sent_eval._pb.metadata.struct_value)
+
+    allowed_schema_keys = {
+        "auRoc",
+        "auPrc",
+        "logLoss",
+        "confidenceMetrics",
+        "confusionMatrix",
+    }
+    assert set(metrics_dict.keys()) <= allowed_schema_keys
+    assert metrics_dict["auRoc"] == 0.912
+    assert metrics_dict["auPrc"] == 0.874
+    assert metrics_dict["logLoss"] == 0.289
+    assert len(metrics_dict["confidenceMetrics"]) == 1
+    assert metrics_dict["confidenceMetrics"][0]["f1Score"] == 0.84
+    assert metadata_dict["raw_metrics"]["champion_roc_auc"] == 0.881
+    assert metadata_dict["feature_group_id"] == "fg_1"
+
+
 def test_storage_local_and_gcs_upload_download(tmp_path):
     """Verifies mdk.util.storage local copy and GCS upload/download helpers."""
     src_file = tmp_path / "source.txt"

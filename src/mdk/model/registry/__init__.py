@@ -293,27 +293,67 @@ def import_model_evaluation_to_vertex(
     display_name: str = "mdk-model-evaluation",
     pipeline_job_id: Optional[str] = None,
     feature_lineage: Optional[Dict[str, Any]] = None,
+    confidence_metrics: Optional[list[Dict[str, Any]]] = None,
+    confusion_matrix: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
     """Imports evaluation metrics onto a Vertex AI Model Registry version."""
     _ = project_id
     from google.cloud import aiplatform_v1
-    from google.protobuf import struct_pb2
+    from google.protobuf import json_format, struct_pb2
 
     api_endpoint = f"{region}-aiplatform.googleapis.com"
     client = aiplatform_v1.ModelServiceClient(
         client_options={"api_endpoint": api_endpoint}
     )
 
-    eval_struct = struct_pb2.Struct()
-    scalar_payload: Dict[str, Any] = {}
-    for k, v in (metrics or {}).items():
-        if isinstance(v, (int, float, str, bool)):
-            scalar_payload[str(k)] = v
-    if "auRoc" not in scalar_payload and "roc_auc" in scalar_payload:
-        scalar_payload["auRoc"] = float(scalar_payload["roc_auc"])
-    eval_struct.update(scalar_payload)
+    raw_metrics = dict(metrics or {})
+    eval_payload: Dict[str, Any] = {}
 
-    metadata_struct = struct_pb2.Struct()
+    au_roc = raw_metrics.get("auRoc", raw_metrics.get("roc_auc"))
+    if isinstance(au_roc, (int, float)) and not isinstance(au_roc, bool):
+        eval_payload["auRoc"] = float(au_roc)
+
+    au_prc = raw_metrics.get(
+        "auPrc", raw_metrics.get("au_prc", raw_metrics.get("pr_auc"))
+    )
+    if isinstance(au_prc, (int, float)) and not isinstance(au_prc, bool):
+        eval_payload["auPrc"] = float(au_prc)
+
+    log_loss_val = raw_metrics.get("logLoss", raw_metrics.get("log_loss"))
+    if isinstance(log_loss_val, (int, float)) and not isinstance(log_loss_val, bool):
+        eval_payload["logLoss"] = float(log_loss_val)
+
+    resolved_conf = confidence_metrics or raw_metrics.get("confidenceMetrics")
+    if isinstance(resolved_conf, list) and resolved_conf:
+        eval_payload["confidenceMetrics"] = resolved_conf
+    else:
+        single_point: Dict[str, Any] = {"confidenceThreshold": 0.5}
+        prec = raw_metrics.get("precision")
+        rec = raw_metrics.get("recall")
+        f1_val = raw_metrics.get("f1Score", raw_metrics.get("f1"))
+        if isinstance(prec, (int, float)) and not isinstance(prec, bool):
+            single_point["precision"] = float(prec)
+            single_point["precisionAt1"] = float(prec)
+        if isinstance(rec, (int, float)) and not isinstance(rec, bool):
+            single_point["recall"] = float(rec)
+            single_point["recallAt1"] = float(rec)
+        if isinstance(f1_val, (int, float)) and not isinstance(f1_val, bool):
+            single_point["f1Score"] = float(f1_val)
+            single_point["f1ScoreAt1"] = float(f1_val)
+        if len(single_point) > 1:
+            eval_payload["confidenceMetrics"] = [single_point]
+
+    resolved_cm = confusion_matrix or raw_metrics.get("confusionMatrix")
+    if (
+        isinstance(resolved_cm, dict)
+        and "annotationSpecs" in resolved_cm
+        and "rows" in resolved_cm
+    ):
+        eval_payload["confusionMatrix"] = resolved_cm
+
+    eval_struct = struct_pb2.Struct()
+    json_format.ParseDict(eval_payload, eval_struct)
+
     meta_payload: Dict[str, Any] = {
         "framework": "mdk-lightweight",
     }
@@ -323,7 +363,15 @@ def import_model_evaluation_to_vertex(
         for k, v in feature_lineage.items():
             if isinstance(v, (int, float, str, bool)):
                 meta_payload[str(k)] = v
-    metadata_struct.update(meta_payload)
+    raw_scalars: Dict[str, Any] = {}
+    for k, v in raw_metrics.items():
+        if isinstance(v, (int, float, str, bool)):
+            raw_scalars[str(k)] = v
+    if raw_scalars:
+        meta_payload["raw_metrics"] = raw_scalars
+
+    metadata_struct = struct_pb2.Struct()
+    json_format.ParseDict(meta_payload, metadata_struct)
 
     model_eval = aiplatform_v1.ModelEvaluation(
         display_name=display_name,

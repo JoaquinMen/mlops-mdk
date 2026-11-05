@@ -128,11 +128,17 @@ def test_feature_contract_is_domain_agnostic_and_builds_point_in_time_sql():
     pit_df = fetch_point_in_time_training_df(fake_bq, contract)
     assert list(pit_df["shipment_id"]) == ["S1", "S2"]
 
-    fake_fg = MagicMock()
-    fake_fg.resource_name = (
-        "projects/fedex-mlops/locations/us-central1/featureGroups/shipment_delay_demo_fg"
-    )
-    fake_fg.get_feature.side_effect = Exception("Feature not yet registered")
+    from google.api_core import exceptions as api_exceptions
+
+    fg_resource = "projects/fedex-mlops/locations/us-central1/featureGroups/shipment_delay_demo_fg"
+    fake_fg = MagicMock(name=fg_resource)
+    fake_fg.name = fg_resource
+
+    fake_client = MagicMock()
+    fake_client.get_feature_group.side_effect = api_exceptions.NotFound("Not found yet")
+    fake_client.create_feature_group.return_value.result.return_value = fake_fg
+    fake_client.get_feature.side_effect = api_exceptions.NotFound("Feature not yet registered")
+    fake_client.create_feature.return_value.result.return_value = MagicMock()
 
     fake_fv = MagicMock()
     fake_fv_resp = MagicMock()
@@ -148,14 +154,14 @@ def test_feature_contract_is_domain_agnostic_and_builds_point_in_time_sql():
     }
     fake_fv.read.return_value = fake_fv_resp
 
-    fake_fg_cls = MagicMock(side_effect=RuntimeError("Not found yet"))
-    fake_fg_cls.create.return_value = fake_fg
     fake_vertex_fs = SimpleNamespace(
-        FeatureGroup=fake_fg_cls,
         FeatureView=MagicMock(return_value=fake_fv),
-        utils=SimpleNamespace(FeatureGroupBigQuerySource=MagicMock(return_value="bq_src")),
     )
     with (
+        patch(
+            "google.cloud.aiplatform_v1.FeatureRegistryServiceClient",
+            return_value=fake_client,
+        ),
         patch("vertexai.init"),
         patch.dict(
             "sys.modules",
@@ -171,7 +177,13 @@ def test_feature_contract_is_domain_agnostic_and_builds_point_in_time_sql():
             entity_keys=["SHP-1001"],
         )
 
+    create_kwargs = fake_client.create_feature_group.call_args.kwargs
+    assert (
+        create_kwargs["feature_group"].big_query.time_series.timestamp_column
+        == "dispatch_timestamp"
+    )
     assert fg_res["feature_group_id"] == "shipment_delay_demo_fg"
+    assert fg_res["feature_timestamp_column"] == "dispatch_timestamp"
     assert len(fg_res["registered_features"]) == 7
     assert online_rows == [
         {"entity_id": "SHP-1001", "distance_miles": 512.5, "carrier_tier": "EXPRESS"}
@@ -344,12 +356,21 @@ def test_vertex_feature_store_slot_and_end_to_end_governance_lineage(tmp_path):
         )
         return "projects/123/locations/us-central1/models/777@2"
 
+    fake_stage_eval_client = MagicMock()
+    fake_stage_eval_client.import_model_evaluation.return_value = SimpleNamespace(
+        name="projects/123/locations/us-central1/models/777/evaluations/eval-stage-2"
+    )
+
     with (
         patch(
             "mdk.model.registry.get_model_uri_for_inference",
             side_effect=ValueError("Cold start"),
         ),
         patch("mdk.model.registry.upload_model", side_effect=fake_stage_upload),
+        patch(
+            "google.cloud.aiplatform_v1.ModelServiceClient",
+            return_value=fake_stage_eval_client,
+        ),
     ):
         evaluate.python_func(
             gcp_config_filename=str(gcp_cfg_path),
@@ -366,6 +387,9 @@ def test_vertex_feature_store_slot_and_end_to_end_governance_lineage(tmp_path):
     assert scalar_art.metadata["feature_group_id"] == "shipment_delay_demo_fg"
     assert staged_calls == [{"aliases": ["challenger"], "is_default_version": False}]
     assert scalar_art.metadata["staged_challenger_resource_name"] == "projects/123/locations/us-central1/models/777@2"
+    fake_stage_eval_client.import_model_evaluation.assert_called_once()
+    stage_eval_kwargs = fake_stage_eval_client.import_model_evaluation.call_args.kwargs
+    assert stage_eval_kwargs["parent"] == "projects/123/locations/us-central1/models/777@2"
 
     reg_model_art = _fake_kfp_artifact(str(tmp_path / "reg_model"))
     serving_target_art = _fake_kfp_artifact(str(tmp_path / "serving_target"))
@@ -377,7 +401,7 @@ def test_vertex_feature_store_slot_and_end_to_end_governance_lineage(tmp_path):
     with (
         patch(
             "mdk.model.registry.upload_model",
-            return_value="projects/123/locations/us-central1/models/777",
+            return_value="projects/123/locations/us-central1/models/777@3",
         ),
         patch(
             "mdk.model.deployment.deploy_model",
@@ -399,7 +423,23 @@ def test_vertex_feature_store_slot_and_end_to_end_governance_lineage(tmp_path):
             serving_target=serving_target_art,
         )
 
+    from google.protobuf import json_format
+
     fake_eval_client.import_model_evaluation.assert_called_once()
+    champ_eval_kwargs = fake_eval_client.import_model_evaluation.call_args.kwargs
+    assert champ_eval_kwargs["parent"] == "projects/123/locations/us-central1/models/777@3"
+    champ_metrics_dict = json_format.MessageToDict(
+        champ_eval_kwargs["model_evaluation"]._pb.metrics.struct_value
+    )
+    assert set(champ_metrics_dict.keys()) == {
+        "auRoc",
+        "auPrc",
+        "logLoss",
+        "confidenceMetrics",
+        "confusionMatrix",
+    }
+    assert len(champ_metrics_dict["confidenceMetrics"]) == 21
+    assert len(champ_metrics_dict["confusionMatrix"]["rows"]) == 2
     assert (
         reg_model_art.metadata["model_evaluation_resource_name"]
         == "projects/123/locations/us-central1/models/777/evaluations/eval-901"
