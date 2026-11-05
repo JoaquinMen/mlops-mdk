@@ -1,0 +1,102 @@
+general:
+  model_name: shipment-delay-knn-predictor
+  model_inference_reference: champion
+
+preprocessing:
+  source_bq_table: "{project_id}.{bq_dataset_id}.shipment_delays_train"
+  baseline_bq_table: "{project_id}.{bq_dataset_id}.shipment_delays_baseline"
+  timestamp_column: dispatch_timestamp
+  id_columns:
+    - shipment_id
+  target_column: is_delayed
+  numeric_features:
+    - distance_miles
+    - package_weight_lbs
+    - weather_severity_index
+    - hub_utilization_pct
+  categorical_features:
+    - carrier_tier
+    - origin_region
+    - destination_region
+  train_split: 0.70
+  val_split: 0.15
+  test_split: 0.15
+  rolling_window_rows: 1200
+
+feature_store:
+  enabled: true
+  feature_group_id: shipment_delay_knn_fg
+  source_bq_table: "{project_id}.{bq_dataset_id}.shipment_delays_train"
+  entity_id_columns:
+    - shipment_id
+  feature_timestamp_column: dispatch_timestamp
+  point_in_time_join: true
+  register_feature_group_on_run: true
+  enable_online_store: false
+  online_store_name: shipment_delay_knn_online
+  feature_view_id: shipment_delay_knn_view
+
+training:
+  model_filename: model.joblib
+  cron_schedule: "0 4 * * 0"
+  hyperparameters:
+    n_neighbors: 15
+    weights: distance
+    metric: minkowski
+    p: 2
+
+evaluation:
+  primary_metric: roc_auc
+  higher_is_better: true
+  min_threshold: 0.72
+  min_improvement_delta: 0.002
+
+model_registry:
+  serving_container_image_uri: tabular-serving:latest
+  serving_container_ports:
+    - 8080
+  model_version_aliases:
+    - champion
+  model_version_description: "Logistics Shipment Delay KNN + Scikit-Learn Pipeline (Vertex Feature Store)"
+  model_labels:
+    domain: logistics
+    framework: knn-sklearn
+
+deployment:
+  endpoint_name: shipment-delay-knn-endpoint
+  machine_type: n1-standard-2
+  min_replica_count: 1
+  max_replica_count: 1
+  is_primary_deployment: true
+
+model_monitoring:
+  model_monitor_display_name: shipment-delay-knn-monitor
+  model_monitor_job_display_name: shipment-delay-knn-drift-job
+  cron_schedule: "0 */6 * * *"
+  window: "24h"
+  use_prediction_output_drift: false
+  feature_fields_schema_map:
+    distance_miles: float
+    package_weight_lbs: float
+    weather_severity_index: float
+    hub_utilization_pct: float
+    carrier_tier: categorical
+    origin_region: categorical
+    destination_region: categorical
+  feature_drift:
+    numeric_metric_type: jensen_shannon_divergence
+    categorical_metric_type: l_infinity
+    default_numeric_alert_threshold: 0.15
+    default_categorical_alert_threshold: 0.15
+    feature_alert_thresholds:
+      weather_severity_index: 0.12
+      hub_utilization_pct: 0.12
+  retraining:
+    set_up_retraining: true
+    training_pipeline_name: shipment_delay_knn_e2e
+
+additional_pipeline_labels:
+  shipment_delay_knn_e2e:
+    domain: logistics
+    algorithm: knn
+    ct_enabled: "true"

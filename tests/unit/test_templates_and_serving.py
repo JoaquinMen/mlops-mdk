@@ -437,3 +437,37 @@ def test_champion_challenger_blessing_gate_cold_start_promotion_and_regression(t
     assert rf_estimator.n_estimators == 20
     assert rf_estimator.max_depth == 4
 
+    # 5. Also verify KNN composable train slot (templates/training/knn_sklearn/component.py)
+    #    tolerates tree/boosting hyperparameters and clamps n_neighbors cleanly.
+    from templates.training.knn_sklearn.component import train as knn_train
+
+    knn_dir = tmp_path / "knn_model_dir"
+    knn_art = _make_fake_kfp_artifact(knn_dir)
+    knn_metrics = _make_fake_kfp_artifact(tmp_path / "knn_metrics.json")
+    knn_gen_cfg = tmp_path / "knn_config.yml"
+    knn_cfg_data = yaml.safe_load(pathlib.Path(gen_cfg).read_text())
+    knn_cfg_data["training"]["hyperparameters"] = {
+        "n_neighbors": 9,
+        "weights": "distance",
+        "metric": "minkowski",
+        "p": 2,
+        "learning_rate": 0.08,
+        "n_estimators": 150,
+    }
+    knn_gen_cfg.write_text(yaml.safe_dump(knn_cfg_data))
+    knn_train.python_func(
+        gcp_config_filename=gcp_cfg,
+        pipeline_config_filename=pipe_cfg,
+        general_config_filename=str(knn_gen_cfg),
+        train_dataset=train_art,
+        val_dataset=val_art,
+        trained_model=knn_art,
+        train_metrics=knn_metrics,
+    )
+    assert (knn_dir / "model.joblib").is_file()
+    assert "val_roc_auc" in knn_metrics.metadata
+    knn_estimator = joblib.load(knn_dir / "model.joblib").named_steps["estimator"]
+    assert knn_estimator.n_neighbors == 9
+    assert knn_estimator.weights == "distance"
+
+
