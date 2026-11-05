@@ -440,6 +440,11 @@ def test_vertex_feature_store_slot_and_end_to_end_governance_lineage(tmp_path):
     }
     assert len(champ_metrics_dict["confidenceMetrics"]) == 21
     assert len(champ_metrics_dict["confusionMatrix"]["rows"]) == 2
+    # ImportModelEvaluation expects each row as {"dataItemCounts": [...]}.
+    assert all(
+        set(row) == {"dataItemCounts"} and len(row["dataItemCounts"]) == 2
+        for row in champ_metrics_dict["confusionMatrix"]["rows"]
+    )
     assert (
         reg_model_art.metadata["model_evaluation_resource_name"]
         == "projects/123/locations/us-central1/models/777/evaluations/eval-901"

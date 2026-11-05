@@ -15,6 +15,7 @@
 """Public facade function for the model.registry module."""
 
 import logging
+import math
 from typing import Any, Dict, Optional, Tuple
 
 from google.cloud import aiplatform
@@ -285,6 +286,98 @@ def get_vertex_ai_model_resource_name_and_version_for_inference(
     return resource_name, version_id
 
 
+# Vertex AI parses ImportModelEvaluation `metrics` strictly: a value in the wrong
+# shape fails the whole request with "400 Invalid Metrics format.", so only the
+# ConfidenceMetrics fields documented in classification_metrics_1.0.0.yaml are
+# forwarded.
+_CONFIDENCE_FLOAT_KEYS = (
+    "confidenceThreshold",
+    "recall",
+    "precision",
+    "falsePositiveRate",
+    "f1Score",
+    "f1ScoreMicro",
+    "f1ScoreMacro",
+    "recallAt1",
+    "precisionAt1",
+    "falsePositiveRateAt1",
+    "f1ScoreAt1",
+)
+_CONFIDENCE_INT_KEYS = (
+    "maxPredictions",
+    "truePositiveCount",
+    "falsePositiveCount",
+    "falseNegativeCount",
+    "trueNegativeCount",
+)
+
+
+def _finite_number(value: Any) -> Optional[float]:
+    """Returns `value` as a finite float, or None for bools, non-numbers, NaN and inf."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _normalize_confidence_metrics(points: Any) -> list[Dict[str, Any]]:
+    """Keeps only schema fields of each confidence point; counts are sent as integers."""
+    normalized: list[Dict[str, Any]] = []
+    if not isinstance(points, list):
+        return normalized
+    for point in points:
+        if not isinstance(point, dict):
+            continue
+        clean: Dict[str, Any] = {}
+        for key in _CONFIDENCE_FLOAT_KEYS:
+            number = _finite_number(point.get(key))
+            if number is not None:
+                clean[key] = number
+        for key in _CONFIDENCE_INT_KEYS:
+            number = _finite_number(point.get(key))
+            if number is not None:
+                clean[key] = int(number)
+        if "confidenceThreshold" in clean:
+            normalized.append(clean)
+    return normalized
+
+
+def _normalize_confusion_matrix(matrix: Any) -> Optional[Dict[str, Any]]:
+    """Returns the confusion matrix in the shape ImportModelEvaluation accepts.
+
+    ImportModelEvaluation expects each row as an object: `[{"dataItemCounts": [118, 8]},
+    ...]`. GetModelEvaluation (and the console) return the same rows as plain lists
+    (`[[118, 8], ...]`). Sending that read shape back fails with "400 Invalid Metrics
+    format." ("Expect message object but got: [118.0,8.0]"). Both shapes are accepted
+    here. Returns None when the matrix is not square or its counts are not numbers.
+    """
+    if not isinstance(matrix, dict):
+        return None
+    specs_in = matrix.get("annotationSpecs")
+    rows_in = matrix.get("rows")
+    if not isinstance(specs_in, list) or not isinstance(rows_in, list) or not specs_in:
+        return None
+    specs: list[Dict[str, str]] = []
+    for spec in specs_in:
+        if not isinstance(spec, dict):
+            return None
+        specs.append(
+            {k: str(spec[k]) for k in ("id", "displayName") if spec.get(k) is not None}
+        )
+    if len(rows_in) != len(specs):
+        return None
+    rows: list[Dict[str, list[int]]] = []
+    for row in rows_in:
+        counts = row.get("dataItemCounts") if isinstance(row, dict) else row
+        if not isinstance(counts, list) or len(counts) != len(specs):
+            return None
+        numbers = [_finite_number(count) for count in counts]
+        if any(number is None for number in numbers):
+            return None
+        rows.append({"dataItemCounts": [int(n) for n in numbers if n is not None]})
+    return {"annotationSpecs": specs, "rows": rows}
+
+
 def import_model_evaluation_to_vertex(
     model_resource_name: str,
     project_id: str,
@@ -296,7 +389,13 @@ def import_model_evaluation_to_vertex(
     confidence_metrics: Optional[list[Dict[str, Any]]] = None,
     confusion_matrix: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
-    """Imports evaluation metrics onto a Vertex AI Model Registry version."""
+    """Imports evaluation metrics onto a Vertex AI Model Registry version.
+
+    `metrics` follows the classification_metrics_1.0.0.yaml schema (auRoc, auPrc,
+    logLoss, confidenceMetrics, confusionMatrix). Confidence points are reduced to
+    schema fields and the confusion matrix is sent in the import row shape
+    (`rows[i].dataItemCounts`); see `_normalize_confusion_matrix`.
+    """
     _ = project_id
     from google.cloud import aiplatform_v1
     from google.protobuf import json_format, struct_pb2
@@ -309,47 +408,51 @@ def import_model_evaluation_to_vertex(
     raw_metrics = dict(metrics or {})
     eval_payload: Dict[str, Any] = {}
 
-    au_roc = raw_metrics.get("auRoc", raw_metrics.get("roc_auc"))
-    if isinstance(au_roc, (int, float)) and not isinstance(au_roc, bool):
-        eval_payload["auRoc"] = float(au_roc)
+    au_roc = _finite_number(raw_metrics.get("auRoc", raw_metrics.get("roc_auc")))
+    if au_roc is not None:
+        eval_payload["auRoc"] = au_roc
 
-    au_prc = raw_metrics.get(
-        "auPrc", raw_metrics.get("au_prc", raw_metrics.get("pr_auc"))
+    au_prc = _finite_number(
+        raw_metrics.get("auPrc", raw_metrics.get("au_prc", raw_metrics.get("pr_auc")))
     )
-    if isinstance(au_prc, (int, float)) and not isinstance(au_prc, bool):
-        eval_payload["auPrc"] = float(au_prc)
+    if au_prc is not None:
+        eval_payload["auPrc"] = au_prc
 
-    log_loss_val = raw_metrics.get("logLoss", raw_metrics.get("log_loss"))
-    if isinstance(log_loss_val, (int, float)) and not isinstance(log_loss_val, bool):
-        eval_payload["logLoss"] = float(log_loss_val)
+    log_loss_val = _finite_number(raw_metrics.get("logLoss", raw_metrics.get("log_loss")))
+    if log_loss_val is not None:
+        eval_payload["logLoss"] = log_loss_val
 
-    resolved_conf = confidence_metrics or raw_metrics.get("confidenceMetrics")
-    if isinstance(resolved_conf, list) and resolved_conf:
+    resolved_conf = _normalize_confidence_metrics(
+        confidence_metrics or raw_metrics.get("confidenceMetrics")
+    )
+    if resolved_conf:
         eval_payload["confidenceMetrics"] = resolved_conf
     else:
         single_point: Dict[str, Any] = {"confidenceThreshold": 0.5}
-        prec = raw_metrics.get("precision")
-        rec = raw_metrics.get("recall")
-        f1_val = raw_metrics.get("f1Score", raw_metrics.get("f1"))
-        if isinstance(prec, (int, float)) and not isinstance(prec, bool):
-            single_point["precision"] = float(prec)
-            single_point["precisionAt1"] = float(prec)
-        if isinstance(rec, (int, float)) and not isinstance(rec, bool):
-            single_point["recall"] = float(rec)
-            single_point["recallAt1"] = float(rec)
-        if isinstance(f1_val, (int, float)) and not isinstance(f1_val, bool):
-            single_point["f1Score"] = float(f1_val)
-            single_point["f1ScoreAt1"] = float(f1_val)
+        prec = _finite_number(raw_metrics.get("precision"))
+        rec = _finite_number(raw_metrics.get("recall"))
+        f1_val = _finite_number(raw_metrics.get("f1Score", raw_metrics.get("f1")))
+        if prec is not None:
+            single_point["precision"] = prec
+            single_point["precisionAt1"] = prec
+        if rec is not None:
+            single_point["recall"] = rec
+            single_point["recallAt1"] = rec
+        if f1_val is not None:
+            single_point["f1Score"] = f1_val
+            single_point["f1ScoreAt1"] = f1_val
         if len(single_point) > 1:
             eval_payload["confidenceMetrics"] = [single_point]
 
-    resolved_cm = confusion_matrix or raw_metrics.get("confusionMatrix")
-    if (
-        isinstance(resolved_cm, dict)
-        and "annotationSpecs" in resolved_cm
-        and "rows" in resolved_cm
-    ):
+    raw_cm = confusion_matrix or raw_metrics.get("confusionMatrix")
+    resolved_cm = _normalize_confusion_matrix(raw_cm)
+    if resolved_cm is not None:
         eval_payload["confusionMatrix"] = resolved_cm
+    elif raw_cm:
+        logger.warning(
+            "Confusion matrix omitted from ModelEvaluation: expected square "
+            "annotationSpecs/rows with numeric counts."
+        )
 
     eval_struct = struct_pb2.Struct()
     json_format.ParseDict(eval_payload, eval_struct)

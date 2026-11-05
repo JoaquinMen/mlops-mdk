@@ -175,6 +175,117 @@ def test_vertex_provider_upload_returns_versioned_resource_name_and_strict_eval_
     assert metadata_dict["feature_group_id"] == "fg_1"
 
 
+def test_import_model_evaluation_sends_import_row_shape_and_schema_fields_only():
+    """Regression for "400 Invalid Metrics format": rows go out as {dataItemCounts}, extras are dropped."""
+    from google.protobuf import json_format
+
+    from mdk.model.registry import import_model_evaluation_to_vertex
+
+    fake_eval_client = MagicMock()
+    fake_eval_client.import_model_evaluation.return_value.name = (
+        "projects/111/locations/us-central1/models/555/evaluations/1000"
+    )
+    confidence_points = [
+        {
+            "confidenceThreshold": 0.5,
+            "recall": 0.574074,
+            "precision": 0.794872,
+            "f1Score": 0.666667,
+            "falsePositiveRate": 0.063492,
+            "truePositiveCount": 31.0,
+            "falsePositiveCount": 8,
+            "falseNegativeCount": 23,
+            "trueNegativeCount": 118,
+            "threshold_label": "default",  # not in the schema: must be dropped
+            "accuracy": float("nan"),  # not in the schema and not finite
+        },
+        {"recall": 1.0},  # no confidenceThreshold: dropped
+    ]
+    read_shape_matrix = {
+        "annotationSpecs": [
+            {"id": "0", "displayName": "on_time"},
+            {"id": "1", "displayName": "delayed"},
+        ],
+        "rows": [[118, 8], [23, 31]],
+    }
+    with patch(
+        "google.cloud.aiplatform_v1.ModelServiceClient",
+        return_value=fake_eval_client,
+    ):
+        import_model_evaluation_to_vertex(
+            model_resource_name="projects/111/locations/us-central1/models/555@1",
+            project_id="fedex-mlops",
+            region="us-central1",
+            metrics={"roc_auc": 0.872575, "au_prc": 0.801533, "log_loss": float("inf")},
+            confidence_metrics=confidence_points,
+            confusion_matrix=read_shape_matrix,
+        )
+
+    sent_eval = fake_eval_client.import_model_evaluation.call_args.kwargs["model_evaluation"]
+    metrics_dict = json_format.MessageToDict(sent_eval._pb.metrics.struct_value)
+    assert sent_eval.metrics_schema_uri == (
+        "gs://google-cloud-aiplatform/schema/modelevaluation/classification_metrics_1.0.0.yaml"
+    )
+    assert set(metrics_dict) == {"auRoc", "auPrc", "confidenceMetrics", "confusionMatrix"}
+    assert metrics_dict["confusionMatrix"] == {
+        "annotationSpecs": [
+            {"id": "0", "displayName": "on_time"},
+            {"id": "1", "displayName": "delayed"},
+        ],
+        "rows": [{"dataItemCounts": [118, 8]}, {"dataItemCounts": [23, 31]}],
+    }
+    assert len(metrics_dict["confidenceMetrics"]) == 1
+    point = metrics_dict["confidenceMetrics"][0]
+    assert set(point) == {
+        "confidenceThreshold",
+        "recall",
+        "precision",
+        "f1Score",
+        "falsePositiveRate",
+        "truePositiveCount",
+        "falsePositiveCount",
+        "falseNegativeCount",
+        "trueNegativeCount",
+    }
+    assert point["truePositiveCount"] == 31
+
+
+def test_import_model_evaluation_keeps_import_rows_and_skips_malformed_matrix():
+    """Already-normalized rows pass through; a non-square matrix is omitted instead of failing the import."""
+    from google.protobuf import json_format
+
+    from mdk.model.registry import import_model_evaluation_to_vertex
+
+    specs = [{"id": "0"}, {"id": "1"}]
+    cases = [
+        (
+            {"annotationSpecs": specs, "rows": [{"dataItemCounts": [5, 1]}, {"dataItemCounts": [2, 7]}]},
+            {"annotationSpecs": specs, "rows": [{"dataItemCounts": [5, 1]}, {"dataItemCounts": [2, 7]}]},
+        ),
+        ({"annotationSpecs": specs, "rows": [[5, 1, 0], [2, 7, 0]]}, None),
+        ({"annotationSpecs": specs, "rows": [[5, "x"], [2, 7]]}, None),
+    ]
+    for matrix_in, expected in cases:
+        fake_eval_client = MagicMock()
+        with patch(
+            "google.cloud.aiplatform_v1.ModelServiceClient",
+            return_value=fake_eval_client,
+        ):
+            import_model_evaluation_to_vertex(
+                model_resource_name="projects/111/locations/us-central1/models/555@1",
+                project_id="fedex-mlops",
+                region="us-central1",
+                metrics={"roc_auc": 0.9, "precision": 0.8},
+                confusion_matrix=matrix_in,
+            )
+        sent_eval = fake_eval_client.import_model_evaluation.call_args.kwargs["model_evaluation"]
+        metrics_dict = json_format.MessageToDict(sent_eval._pb.metrics.struct_value)
+        assert metrics_dict.get("confusionMatrix") == expected
+        assert metrics_dict["confidenceMetrics"] == [
+            {"confidenceThreshold": 0.5, "precision": 0.8, "precisionAt1": 0.8}
+        ]
+
+
 def test_storage_local_and_gcs_upload_download(tmp_path):
     """Verifies mdk.util.storage local copy and GCS upload/download helpers."""
     src_file = tmp_path / "source.txt"
