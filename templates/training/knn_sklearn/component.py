@@ -2,6 +2,7 @@
 
 import logging
 import pathlib
+from typing import Any
 
 import joblib
 import pandas as pd
@@ -76,7 +77,7 @@ def train(
         remainder="drop",
     )
 
-    hyperparams = {
+    hyperparams: dict[str, Any] = {
         "n_neighbors": 15,
         "weights": "distance",
         "metric": "minkowski",

@@ -287,47 +287,59 @@ def get_or_create_feature_group(
             "entry to register a Vertex AI FeatureGroup."
         )
 
-    import vertexai
-    from vertexai.resources.preview import feature_store as vertex_fs
+    from google.api_core import exceptions as api_exceptions
+    from google.cloud import aiplatform_v1
 
-    vertexai.init(project=project_id, location=region)
+    client = aiplatform_v1.FeatureRegistryServiceClient(
+        client_options={"api_endpoint": f"{region}-aiplatform.googleapis.com"}
+    )
+    parent = f"projects/{project_id}/locations/{region}"
+    fg_name = f"{parent}/featureGroups/{contract.feature_group_id}"
     try:
-        fg = vertex_fs.FeatureGroup(contract.feature_group_id)
-        _ = fg.resource_name
+        fg = client.get_feature_group(name=fg_name)
         created = False
-    except Exception:
-        bq_source = vertex_fs.utils.FeatureGroupBigQuerySource(
-            uri=contract.bq_uri,
+    except api_exceptions.NotFound:
+        bq_spec = aiplatform_v1.FeatureGroup.BigQuery(
+            big_query_source=aiplatform_v1.BigQuerySource(input_uri=contract.bq_uri),
             entity_id_columns=list(contract.entity_id_columns),
+            time_series=aiplatform_v1.FeatureGroup.BigQuery.TimeSeries(
+                timestamp_column=contract.feature_timestamp_column,
+            ),
         )
-        fg = vertex_fs.FeatureGroup.create(
-            name=contract.feature_group_id,
-            source=bq_source,
+        fg_proto = aiplatform_v1.FeatureGroup(
             description=f"MDK FeatureGroup ({contract.feature_group_id}) over {contract.bq_uri}",
+            big_query=bq_spec,
         )
+        fg = client.create_feature_group(
+            parent=parent,
+            feature_group=fg_proto,
+            feature_group_id=contract.feature_group_id,
+        ).result()
         created = True
 
     registered_features: list[str] = []
     for spec in contract.features:
+        feat_name = f"{fg.name}/features/{spec.name}"
         try:
-            fg.get_feature(spec.name)
-        except Exception:
-            fg.create_feature(
-                name=spec.name,
-                version_column_name=spec.version_column_name or spec.name,
+            client.get_feature(name=feat_name)
+        except api_exceptions.NotFound:
+            feat_proto = aiplatform_v1.Feature(
                 description=spec.description or f"Feature {spec.name} ({spec.dtype})",
+                version_column_name=spec.version_column_name or spec.name,
             )
+            client.create_feature(
+                parent=fg.name,
+                feature=feat_proto,
+                feature_id=spec.name,
+            ).result()
         registered_features.append(spec.name)
 
     return {
         "feature_group_id": contract.feature_group_id,
-        "resource_name": getattr(
-            fg,
-            "resource_name",
-            f"projects/{project_id}/locations/{region}/featureGroups/{contract.feature_group_id}",
-        ),
+        "resource_name": fg.name,
         "source_bq_uri": contract.bq_uri,
         "entity_id_columns": list(contract.entity_id_columns),
+        "feature_timestamp_column": contract.feature_timestamp_column,
         "registered_features": registered_features,
         "created": created,
     }

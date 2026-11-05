@@ -51,6 +51,9 @@ resource "google_vertex_ai_feature_group" "mdk_feature_group" {
       input_uri = "bq://${var.project_id}.${google_bigquery_dataset.ml_dataset.dataset_id}.${var.feature_store_config.source_table_id}"
     }
     entity_id_columns = var.feature_store_config.entity_id_columns
+    time_series {
+      timestamp_column = var.feature_store_config.feature_timestamp_col
+    }
   }
 
   depends_on = [
