@@ -174,11 +174,12 @@ resource "google_project_iam_member" "pubsub_mint_oidc_token" {
 }
 
 resource "google_cloud_run_v2_service" "ct_submission_service" {
-  project  = var.project_id
-  name     = "mdk-ct-submission-${var.environment}"
-  location = var.region
-  ingress  = var.ct_ingress
-  labels   = local.common_labels
+  project             = var.project_id
+  name                = "mdk-ct-submission-${var.environment}"
+  location            = var.region
+  ingress             = var.ct_ingress
+  deletion_protection = false
+  labels              = local.common_labels
 
   template {
     service_account = google_service_account.ct_runner_sa.email
