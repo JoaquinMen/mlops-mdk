@@ -13,9 +13,10 @@ resource "google_logging_metric" "aif_mlops_eval_roc_auc" {
 
   value_extractor = "EXTRACT(jsonPayload.roc_auc)"
   label_extractors = {
-    model_name  = "EXTRACT(jsonPayload.model_name)"
-    environment = "EXTRACT(jsonPayload.environment)"
-    is_blessed  = "EXTRACT(jsonPayload.is_blessed)"
+    model_name     = "EXTRACT(jsonPayload.model_name)"
+    environment    = "EXTRACT(jsonPayload.environment)"
+    is_blessed     = "EXTRACT(jsonPayload.is_blessed)"
+    source_project = "EXTRACT(jsonPayload.\"aif.source_project_id\")"
   }
 
   metric_descriptor {
@@ -34,6 +35,10 @@ resource "google_logging_metric" "aif_mlops_eval_roc_auc" {
     }
     labels {
       key        = "is_blessed"
+      value_type = "STRING"
+    }
+    labels {
+      key        = "source_project"
       value_type = "STRING"
     }
   }
