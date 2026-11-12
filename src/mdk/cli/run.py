@@ -88,6 +88,17 @@ def run(
     )
     logger.info("  Compiled spec: %s", compiled_spec)
 
+    pipe_cfg = mdk.config.readYAMLConfig(paths.get_pipeline_config())
+    for sibling_pipeline in pipe_cfg.get("pipelines", {}):
+        if sibling_pipeline != resolved_pipeline:
+            sibling_spec = mdk.pipeline_tools.compile_pipeline.compile_model_pipeline(
+                model_dir=model_dir,
+                pipeline_name=sibling_pipeline,
+                ar_repo=ar_repo,
+                tags=image_digests,
+            )
+            logger.info("  Compiled sibling spec: %s", sibling_spec)
+
     _banner(
         f"{'Running locally' if local else 'Submitting to Vertex AI Pipelines'}: {resolved_pipeline}"
     )

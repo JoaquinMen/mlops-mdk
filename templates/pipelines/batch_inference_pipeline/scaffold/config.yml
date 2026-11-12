@@ -1,0 +1,86 @@
+# Default `config.yml` for decoupled batch inference models (`ct_training_pipeline` + `batch_inference_pipeline`).
+# Replace every TODO before `mdk run`.
+general:
+  model_name: ${model_name_kebab}-predictor
+  model_inference_reference: champion
+
+preprocessing:
+  source_bq_table: "{project_id}.{bq_dataset_id}.TODO_training_table"
+  baseline_bq_table: "{project_id}.{bq_dataset_id}.TODO_baseline_table"
+  timestamp_column: TODO_timestamp_column
+  id_columns: []
+  target_column: TODO_target_column
+  numeric_features: []      # TODO: numeric feature columns
+  categorical_features: []  # TODO: categorical feature columns
+  train_split: 0.70
+  val_split: 0.15
+  test_split: 0.15
+
+feature_store:
+  enabled: false
+  feature_group_id: ${model_name}_fg
+  point_in_time_join: true
+  register_feature_group_on_run: false
+  enable_online_store: false
+  online_store_name: ${model_name}_online
+  feature_view_id: ${model_name}_view
+
+training:
+  model_filename: model.joblib
+  hyperparameters: {}
+
+# Per-pipeline native Vertex AI PipelineJobSchedule cron expressions (`max_concurrent_run_count: 1`).
+# Leave null in dev for $0 idle cost; override under `environments.prod.schedules` (e.g. hourly "0 * * * *").
+schedules:
+  ${model_name}_training: null
+  ${model_name}_batch_inference: null
+
+evaluation:
+  primary_metric: roc_auc
+  higher_is_better: true
+  min_threshold: 0.70
+  min_improvement_delta: 0.005
+
+model_registry:
+  serving_container_image_uri: tabular-serving:latest
+  serving_container_ports:
+    - 8080
+  model_version_aliases:
+    - champion
+
+batch_prediction:
+  input_uri: "bq://{project_id}.{bq_dataset_id}.TODO_unlabeled_input_table"
+  output_uri: "bq://{project_id}.{bq_dataset_id}.${model_name}_predictions"
+  instances_format: bigquery
+  predictions_format: bigquery
+  machine_type: n1-standard-2
+  starting_replica_count: 1    # Scale horizontally (e.g. 4) in prod for ~1M-row batches
+  batch_size: 1000             # Mini-batch instances per localhost HTTP /predict request (<=5000, <1.5 MB)
+  excluded_fields: []
+  clustering_columns: []       # Optional model-specific BigQuery clustering columns (e.g. ["entity_id"])
+  max_error_rate: 0.0
+  run_monitoring: true
+
+model_monitoring:
+  baseline_dataset_uri: "bq://{project_id}.{bq_dataset_id}.TODO_baseline_table"
+  model_monitor_display_name: ${model_name_kebab}-monitor
+  model_monitor_job_display_name: ${model_name_kebab}-drift-job
+  use_prediction_output_drift: false
+  feature_fields_schema_map: {}  # TODO: <feature>: float | categorical (must match serving inputs)
+  feature_drift:
+    numeric_metric_type: jensen_shannon_divergence
+    categorical_metric_type: l_infinity
+    default_numeric_alert_threshold: 0.15
+    default_categorical_alert_threshold: 0.15
+  retraining:
+    set_up_retraining: true
+    training_pipeline_name: ${model_name}_training
+    inference_pipeline_name: ${model_name}_batch_inference
+
+additional_pipeline_labels:
+  ${model_name}_training:
+    lifecycle: train
+    ct_enabled: "true"
+  ${model_name}_batch_inference:
+    lifecycle: batch-inference
+    ct_enabled: "true"

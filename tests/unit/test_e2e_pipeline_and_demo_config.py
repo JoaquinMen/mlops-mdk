@@ -363,6 +363,16 @@ def test_pipeline_templates_own_contracts_and_shipment_delay_demo_validation():
         "serve",
         "monitor",
     }
+    assert set(read_pipeline_slot_contracts(repo_root / "templates/pipelines/ct_training_pipeline/pipeline.py")) == {
+        "preprocess",
+        "train",
+        "evaluate",
+        "register",
+    }
+    assert set(read_pipeline_slot_contracts(repo_root / "templates/pipelines/batch_inference_pipeline/pipeline.py")) == {
+        "batch_predict",
+        "monitor",
+    }
 
     # Invariant 2: Zero Python files inside models/shipment_delay_demo/
     demo_dir = repo_root / "models" / "shipment_delay_demo"
@@ -447,3 +457,25 @@ def test_core_mdk_package_never_references_concrete_templates_or_demo_names():
         if token in py_file.read_text(encoding="utf-8")
     )
     assert offenders == []
+
+    # Domain column names must NEVER be hardcoded in src/mdk/ OR templates/ (including serving container!)
+    domain_columns = {
+        "shipment_id",
+        "dispatch_timestamp",
+        "distance_miles",
+        "package_weight_lbs",
+        "weather_severity_index",
+        "hub_utilization_pct",
+        "carrier_tier",
+        "origin_region",
+        "destination_region",
+        "is_delayed",
+    }
+    domain_offenders = sorted(
+        f"{py_file.relative_to(repo_root)}: {col}"
+        for root_dir in (repo_root / "src" / "mdk", repo_root / "templates")
+        for py_file in root_dir.rglob("*.py")
+        for col in domain_columns
+        if col in py_file.read_text(encoding="utf-8")
+    )
+    assert domain_offenders == []
