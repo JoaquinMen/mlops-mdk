@@ -384,5 +384,105 @@ def test_cicd_workflows_and_readme_extension_contracts():
         "vertex_batch_predict",
         "RunInference",
         "BYOC",
+        "README_BATCH_JOB.md",
     ):
         assert required_topic in readme_text, f"Missing '{required_topic}' in README.md"
+
+
+def test_shipment_delay_batch_model_scripts_and_readme_batch_job(tmp_path, monkeypatch):
+    """Verifies shipment_delay_batch validates offline, seed_data & simulate_drift handle batch input_uri, and README_BATCH_JOB.md exists."""
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    monkeypatch.chdir(repo_root)
+
+    batch_model_dir = repo_root / "models" / "shipment_delay_batch"
+    assert batch_model_dir.is_dir()
+    assert [p for p in batch_model_dir.rglob("*.py") if ".build" not in p.parts] == []
+
+    from mdk.cli.validate import validate_model
+
+    val_report = validate_model("shipment_delay_batch")
+    assert val_report["valid"] is True
+    assert val_report["pipelines"] == [
+        "shipment_delay_batch_training",
+        "shipment_delay_batch_inference",
+    ]
+
+    # Verify seed_data & simulate_drift populate unlabeled batch_prediction.input_uri for batch models
+    state_dir = batch_model_dir / "state"
+    state_file = state_dir / "dev.yml"
+    had_state = state_file.is_file()
+    original_state = state_file.read_text(encoding="utf-8") if had_state else None
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(
+            yaml.safe_dump(
+                {
+                    "project_id": "fedex-mlops",
+                    "region": "us-central1",
+                    "pipeline_service_account": "pipeline-sa@fedex-mlops.iam.gserviceaccount.com",
+                    "data_bucket": "fedex-mlops-dev-mdk-data",
+                    "pipeline_staging_dir": "gs://fedex-mlops-dev-mdk-data/staging",
+                    "artifact_registry_repo": "us-central1-docker.pkg.dev/fedex-mlops/ml-pipelines-repo",
+                    "experiment_name": "shipment-delay-batch-dev",
+                    "deployment_environment": "dev",
+                    "bq_dataset_id": "ml_dataset",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        from scripts.seed_data import seed_data
+        from scripts.simulate_drift import simulate_drift
+
+        fake_bq = MagicMock()
+        fake_bq.load_table_from_dataframe.return_value = MagicMock()
+
+        with patch("scripts.seed_data.bigquery.Client", return_value=fake_bq):
+            seeded = seed_data(model="shipment_delay_batch", environment="dev", rows=120)
+        assert seeded["unlabeled_batch_table"] == "fedex-mlops.ml_dataset.shipment_delays_unlabeled"
+        loaded_dfs = [c.args[0] for c in fake_bq.load_table_from_dataframe.call_args_list]
+        # 3rd loaded DataFrame is unlabeled batch input: retains shipment_id & dispatch_timestamp, drops is_delayed
+        assert len(loaded_dfs) == 3
+        assert "shipment_id" in loaded_dfs[2].columns
+        assert "dispatch_timestamp" in loaded_dfs[2].columns
+        assert "is_delayed" not in loaded_dfs[2].columns
+
+        fake_bq_drift = MagicMock()
+        fake_bq_drift.load_table_from_dataframe.return_value = MagicMock()
+        with (
+            patch("scripts.simulate_drift.bigquery.Client", return_value=fake_bq_drift),
+            patch("scripts.simulate_drift.aiplatform.init"),
+            patch("scripts.simulate_drift._trigger_on_demand_drift_job", return_value=None),
+        ):
+            drift_res = simulate_drift(
+                model="shipment_delay_batch",
+                environment="dev",
+                rows=80,
+                online_requests=0,
+            )
+        assert drift_res["batch_input_table"] == "fedex-mlops.ml_dataset.shipment_delays_unlabeled"
+        assert drift_res["online_predictions_sent"] == 0
+    finally:
+        if had_state and original_state is not None:
+            state_file.write_text(original_state, encoding="utf-8")
+        elif state_file.is_file():
+            state_file.unlink()
+
+    readme_batch = repo_root / "README_BATCH_JOB.md"
+    assert readme_batch.is_file()
+    rb_text = readme_batch.read_text(encoding="utf-8")
+    for required in (
+        "shipment_delay_batch_training",
+        "shipment_delay_batch_inference",
+        "vertex_model_registry",
+        "vertex_batch_prediction",
+        "BatchPredictionJob",
+        "starting_replica_count",
+        "batch_size",
+        "batch_window_id",
+        "mdk infra up",
+        "simulate_drift.py",
+        "ct-submission-service",
+    ):
+        assert required in rb_text, f"Missing '{required}' in README_BATCH_JOB.md"
+

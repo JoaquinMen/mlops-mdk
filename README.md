@@ -182,6 +182,7 @@ uv run mdk rm customs_clearance_eta        # asks for confirmation (pass --yes i
 > **Step-by-Step Client Demo Walkthroughs**:
 > - **Random Forest Onboarding**: See [`README_RANDOM_FOREST_DEMO.md`](./README_RANDOM_FOREST_DEMO.md) for a copy-pasteable guide showing how to plug in a new `RandomForestClassifier` model (`shipment_delay_rf`)—or run a head-to-head Challenger bake-off against XGBoost—while keeping the single KFP pipeline, online serving container, drift monitoring, and Cloud Run Continuous Training loop 100% unchanged.
 > - **Observability, Governance & Native Vertex AI Feature Store**: See [`README_FEATURE_STORE_GOVERNANCE_DEMO.md`](./README_FEATURE_STORE_GOVERNANCE_DEMO.md) for an end-to-end walkthrough of BigQuery-to-Endpoint ML Metadata lineage, BigQuery-backed Vertex AI Feature Groups with Point-in-Time `AS OF` joins, Model Registry `Evaluations` tab metrics, and automated GCS `model_card.json` provenance.
+> - **Managed Vertex AI Batch Inference (`BatchPredictionJob`)**: See [`README_BATCH_JOB.md`](./README_BATCH_JOB.md) for the complete architecture and copy-paste lifecycle guide covering decoupled `ct_training_pipeline` + `batch_inference_pipeline` templates (`shipment_delay_batch`), endpoint-free `@champion` registration, 1M-row scaling (`starting_replica_count`, `batch_size`, partitioned `batch_window_id` BigQuery consolidation), and inline windowed drift auto-retraining.
 
 ---
 
