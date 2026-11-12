@@ -193,7 +193,9 @@ class VertexAIMonitoringProvider(MonitoringProvider):
         self, dataset_uri: str, query: Optional[str] = None
     ) -> ml_monitoring.spec.MonitoringInput:
         """Builds a monitoring input spec based on the URI scheme (gs, bq, or endpoint)."""
-        if dataset_uri and dataset_uri.startswith("bq://"):
+        if query:
+            return ml_monitoring.spec.MonitoringInput(query=query)
+        elif dataset_uri and dataset_uri.startswith("bq://"):
             return ml_monitoring.spec.MonitoringInput(table_uri=dataset_uri)
         elif dataset_uri and dataset_uri.startswith("gs://"):
             # Assuming CSV format for GCS for simplicity, could be configured
@@ -216,8 +218,6 @@ class VertexAIMonitoringProvider(MonitoringProvider):
             return ml_monitoring.spec.MonitoringInput(
                 endpoints=[dataset_uri], window=window
             )
-        elif query:
-            return ml_monitoring.spec.MonitoringInput(query=query)
         else:
             raise ValueError(
                 f"Unsupported dataset URI, query, or resource name scheme: {dataset_uri}"

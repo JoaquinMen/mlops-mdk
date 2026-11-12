@@ -201,3 +201,39 @@ def test_storage_local_and_gcs_upload_download(tmp_path):
     fake_client.get_bucket.assert_not_called()
     fake_blob.upload_from_filename.assert_called_once_with(str(src_file))
     fake_blob.download_to_filename.assert_called_once_with(str(local_dl))
+
+
+def test_vertex_monitoring_provider_query_takes_precedence_over_dataset_uri():
+    """_build_monitoring_input must prioritize target_dataset_query over target_dataset_uri for windowed batch checks."""
+    from mdk.model.monitoring.models import ModelMonitoringConfig, MonitoringAppConfig
+    from mdk.model.monitoring.providers.vertex import VertexAIMonitoringProvider
+
+    gcp_cfg = GCPConfig(
+        project_id="fedex-mlops",
+        region="us-central1",
+        pipeline_service_account="sa@fedex-mlops.iam.gserviceaccount.com",
+        data_bucket="fedex-mlops-dev-mdk-data",
+        pipeline_staging_dir="gs://fedex-mlops-dev-mdk-data/staging",
+        artifact_registry_repo="us-central1-docker.pkg.dev/fedex-mlops/ml-pipelines-repo",
+        experiment_name="exp",
+        deployment_environment="dev",
+    )
+    mon_cfg = ModelMonitoringConfig(
+        target_dataset_uri="bq://fedex-mlops.ml_dataset.canonical_predictions",
+        target_dataset_query=(
+            "SELECT * FROM `fedex-mlops.ml_dataset.canonical_predictions` "
+            "WHERE batch_window_id = 'win-1'"
+        ),
+        feature_fields_schema_map={"f1": "float"},
+    )
+    app_cfg = MonitoringAppConfig(gcp=gcp_cfg, monitoring=mon_cfg, environment="dev")
+
+    with patch("mdk.model.monitoring.providers.vertex.vertexai.init"):
+        provider = VertexAIMonitoringProvider(config=app_cfg)
+    mon_input = provider._build_monitoring_input(
+        dataset_uri=mon_cfg.target_dataset_uri,
+        query=mon_cfg.target_dataset_query,
+    )
+    assert getattr(mon_input, "query", None) == mon_cfg.target_dataset_query
+    assert not getattr(mon_input, "table_uri", None)
+
