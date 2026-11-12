@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -26,7 +27,7 @@ class PredictRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     instances: list[dict[str, PrimitiveFeatureValue]] = Field(
-        ..., min_length=1, max_length=1000
+        ..., min_length=1, max_length=5000
     )
     parameters: dict[str, Any] | None = Field(default=None)
 
@@ -81,6 +82,10 @@ def _download_model_from_gcs(storage_uri: str, dest_dir: pathlib.Path) -> pathli
     blob = bucket.blob(blob_path)
     if blob.exists():
         blob.download_to_filename(str(target_path))
+        fc_blob_path = f"{prefix}/feature_columns.json" if prefix else "feature_columns.json"
+        fc_blob = bucket.blob(fc_blob_path)
+        if fc_blob.exists():
+            fc_blob.download_to_filename(str(dest_dir / "feature_columns.json"))
         return target_path
 
     # Fallback: locate the first .joblib artifact under prefix
@@ -94,23 +99,59 @@ def _download_model_from_gcs(storage_uri: str, dest_dir: pathlib.Path) -> pathli
     )
 
 
-def _load_pipeline_artifact() -> Any | None:
-    """Loads the serialized `ColumnTransformer + Estimator` pipeline on startup."""
+def _resolve_expected_features(
+    model: Any | None, artifact_dir: pathlib.Path | None
+) -> list[str] | None:
+    """Resolves expected feature names dynamically without hardcoding domain columns."""
+    if model is None:
+        return None
+
+    raw_names = getattr(model, "feature_names_in_", None)
+    if raw_names is not None and len(raw_names) > 0:
+        return [str(col) for col in raw_names]
+
+    steps = getattr(model, "steps", None)
+    if steps and len(steps) > 0:
+        first_names = getattr(steps[0][1], "feature_names_in_", None)
+        if first_names is not None and len(first_names) > 0:
+            return [str(col) for col in first_names]
+
+    if artifact_dir is not None:
+        fc_path = artifact_dir / "feature_columns.json"
+        if fc_path.is_file():
+            loaded = json.loads(fc_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, list) and loaded:
+                return [str(col) for col in loaded]
+
+    return None
+
+
+def _load_pipeline_artifact_with_features() -> tuple[Any | None, list[str] | None]:
+    """Loads the serialized model pipeline and resolves expected feature column names."""
     local_override = os.environ.get("LOCAL_MODEL_PATH", "").strip()
     if local_override:
         p = pathlib.Path(local_override)
         target = p / "model.joblib" if p.is_dir() else p
+        artifact_dir = p if p.is_dir() else p.parent
         logger.info("Loading local model pipeline from %s", target)
-        return joblib.load(target)
+        model = joblib.load(target)
+        return model, _resolve_expected_features(model, artifact_dir)
 
     aip_uri = os.environ.get("AIP_STORAGE_URI", "").strip()
     if aip_uri:
         cache_dir = pathlib.Path("/tmp/mdk_serving_model")
         model_file = _download_model_from_gcs(aip_uri, cache_dir)
         logger.info("Loaded Vertex AI model artifact from %s", aip_uri)
-        return joblib.load(model_file)
+        model = joblib.load(model_file)
+        return model, _resolve_expected_features(model, model_file.parent)
 
-    return None
+    return None, None
+
+
+def _load_pipeline_artifact() -> Any | None:
+    """Backward-compatible helper returning only the loaded model object."""
+    model, _ = _load_pipeline_artifact_with_features()
+    return model
 
 
 def create_app() -> FastAPI:
@@ -119,11 +160,14 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI):
         try:
-            fastapi_app.state.model = _load_pipeline_artifact()
+            model, expected_features = _load_pipeline_artifact_with_features()
+            fastapi_app.state.model = model
+            fastapi_app.state.expected_features = expected_features
         except Exception as exc:
             logger.exception("Failed to preload model artifact on startup: %s", exc)
             print(f"[tabular-serving] Startup preload error: {exc}", flush=True)
             fastapi_app.state.model = None
+            fastapi_app.state.expected_features = None
         yield
 
     fastapi_app = FastAPI(
@@ -152,7 +196,9 @@ def create_app() -> FastAPI:
 
     async def health(request: Request) -> dict[str, str]:
         if getattr(request.app.state, "model", None) is None:
-            request.app.state.model = _load_pipeline_artifact()
+            model, expected_features = _load_pipeline_artifact_with_features()
+            request.app.state.model = model
+            request.app.state.expected_features = expected_features
         if getattr(request.app.state, "model", None) is None:
             raise HTTPException(status_code=503, detail="Model artifact is not loaded.")
         return {"status": "healthy"}
@@ -160,12 +206,23 @@ def create_app() -> FastAPI:
     async def predict(payload: PredictRequest, request: Request) -> PredictResponse:
         model = getattr(request.app.state, "model", None)
         if model is None:
-            model = _load_pipeline_artifact()
+            model, expected_features = _load_pipeline_artifact_with_features()
             request.app.state.model = model
+            request.app.state.expected_features = expected_features
         if model is None:
             raise HTTPException(status_code=503, detail="Model artifact is not loaded.")
 
         features_df = pd.DataFrame(payload.instances)
+        expected_features = getattr(request.app.state, "expected_features", None)
+        if expected_features:
+            missing = [col for col in expected_features if col not in features_df.columns]
+            if missing:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Missing required model feature columns: {missing}",
+                )
+            features_df = features_df[expected_features]
+
         if hasattr(model, "predict_proba"):
             probabilities = model.predict_proba(features_df)[:, 1]
             scores = [round(float(p), 6) for p in probabilities]
