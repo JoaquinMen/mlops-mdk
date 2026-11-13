@@ -28,11 +28,11 @@
     - [x] Write failing unit tests verifying `models/shipment_delay_batch/` passes `mdk validate` and `scripts/{seed_data,simulate_drift}.py` populate unlabeled `batch_prediction.input_uri` tables cleanly
     - [x] Create `models/shipment_delay_batch/config/{pipeline_config,config}.yml`, update `scripts/{seed_data,simulate_drift}.py`, author `README_BATCH_JOB.md` (MDK alignment, architectural comparison vs. online Endpoints, 1M-row scaling & cadence guide, and full lifecycle + auto-retraining CLI runbook), and link `README_BATCH_JOB.md` from `README.md`
     - [x] Run full offline quality gate: `uv run ruff check src templates services scripts tests`, `uv run mdk list`, `uv run mdk validate`, and `CI=true uv run pytest --cov=mdk --cov=templates --cov=services --cov=scripts --cov-fail-under=80`
-- [~] Task: Execute live 6,000-row GCP end-to-end smoke test & clean billable resource teardown (`fedex-mlops` / `us-central1`)
-    - [ ] Confirm with user before cloud mutations, run `mdk infra up --model shipment_delay_batch --env dev --auto-approve` and `seed_data.py --model shipment_delay_batch --env dev --rows 6000`
-    - [ ] Run `mdk run shipment_delay_batch_training --env dev --wait` and `mdk run shipment_delay_batch_inference --env dev --skip-image-build --wait`; verify `@champion` registration (zero `Endpoints`), `BatchPredictionJob` completion, partitioned canonical BigQuery consolidation (`shipment_delay_batch_predictions`), temp-table deletion, and inline windowed `ModelMonitor` execution
-    - [ ] Tear down all billable/runtime GCP resources while preserving IAM Service Accounts (`mdk-pipeline-dev-sa`, `mdk-ct-runner-dev-sa`, `mdk-ct-trigger-dev-sa`) and Workload Identity Federation (`github-actions-dev-pool` / `github-oidc`)
-- [ ] Task: Conductor - User Manual Verification 'Phase 3: Batch Showcase Model, Drift Utilities, README_BATCH_JOB.md, & Live GCP Smoke Test' (Protocol in workflow.md)
+- [x] Task: Execute live 6,000-row GCP end-to-end smoke test & clean billable resource teardown (`fedex-mlops` / `us-central1`) e26c650
+    - [x] Confirm with user before cloud mutations, run `mdk infra up --model shipment_delay_batch --env dev --auto-approve` and `seed_data.py --model shipment_delay_batch --env dev --rows 6000`
+    - [x] Run `mdk run shipment_delay_batch_training --env dev --wait` and `mdk run shipment_delay_batch_inference --env dev --skip-image-build --wait`; verify `@champion` registration (zero `Endpoints`), `BatchPredictionJob` completion (`8287604430921007104`: `6000/6000` rows, `0` errors), partitioned canonical BigQuery consolidation (`shipment_delay_batch_predictions`), temp-table deletion, and inline windowed `ModelMonitor` execution (`5988940880449372160`)
+    - [x] Tear down all `shipment_delay_batch` smoke-test GCP resources while preserving IAM Service Accounts (`mdk-pipeline-dev-sa`, `mdk-ct-runner-dev-sa`, `mdk-ct-trigger-dev-sa`), Workload Identity Federation (`github-actions-dev-pool` / `github-oidc`), and pre-existing project endpoints
+- [x] Task: Conductor - User Manual Verification 'Phase 3: Batch Showcase Model, Drift Utilities, README_BATCH_JOB.md, & Live GCP Smoke Test' (Protocol in workflow.md)
 
 ---
 

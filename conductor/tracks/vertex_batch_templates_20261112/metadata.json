@@ -2,9 +2,9 @@
   "track_id": "vertex_batch_templates_20261112",
   "title": "vertex_batch_templates",
   "type": "feature",
-  "status": "in_progress",
+  "status": "completed",
   "branch": "feature/vertex_batch",
   "created_at": "2026-11-12T22:00:00Z",
-  "updated_at": "2026-11-12T22:12:00Z",
+  "updated_at": "2026-11-13T15:19:00Z",
   "description": "Add managed Vertex AI Batch Prediction (BatchPredictionJob) capability with decoupled ct_training_pipeline (endpoint-free register slot) and batch_inference_pipeline (1M-row-ready batch_predict + partitioned batch_window_id BigQuery consolidation + inline windowed vertex_drift_monitor), domain-agnostic serving container key passthrough, per-pipeline schedules, shipment_delay_batch showcase, and README_BATCH_JOB.md lifecycle guide."
 }

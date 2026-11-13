@@ -25,7 +25,7 @@ Welcome to the **Agnostic MLOps & Continuous Training Framework (`fedex-mlops` /
 | `[x]` **Completed** | `demo_end2end_ct_drift_20261027` | **demo-end2end-ct-drift** | [Track Index](./tracks/demo_end2end_ct_drift_20261027/index.md) · [Spec](./tracks/demo_end2end_ct_drift_20261027/spec.md) · [Plan](./tracks/demo_end2end_ct_drift_20261027/plan.md) · [Metadata](./tracks/demo_end2end_ct_drift_20261027/metadata.json) |
 | `[x]` **Completed** | `template_agnostic_cli_20261029` | **template-agnostic-cli** | [Track Index](./tracks/template_agnostic_cli_20261029/index.md) · [Spec](./tracks/template_agnostic_cli_20261029/spec.md) · [Plan](./tracks/template_agnostic_cli_20261029/plan.md) · [Metadata](./tracks/template_agnostic_cli_20261029/metadata.json) |
 | `[x]` **Completed** | `observability_governance_feature_store_20261103` | **observability-governance-feature-store** | [Track Index](./tracks/observability_governance_feature_store_20261103/index.md) · [Spec](./tracks/observability_governance_feature_store_20261103/spec.md) · [Plan](./tracks/observability_governance_feature_store_20261103/plan.md) · [Metadata](./tracks/observability_governance_feature_store_20261103/metadata.json) |
-| `[~]` **In Progress** | `vertex_batch_templates_20261112` | **vertex_batch_templates** | [Track Index](./tracks/vertex_batch_templates_20261112/index.md) · [Design Doc](./tracks/vertex_batch_templates_20261112/design_doc.md) · [Spec](./tracks/vertex_batch_templates_20261112/spec.md) · [Plan](./tracks/vertex_batch_templates_20261112/plan.md) · [Metadata](./tracks/vertex_batch_templates_20261112/metadata.json) |
+| `[x]` **Completed** | `vertex_batch_templates_20261112` | **vertex_batch_templates** | [Track Index](./tracks/vertex_batch_templates_20261112/index.md) · [Design Doc](./tracks/vertex_batch_templates_20261112/design_doc.md) · [Spec](./tracks/vertex_batch_templates_20261112/spec.md) · [Plan](./tracks/vertex_batch_templates_20261112/plan.md) · [Metadata](./tracks/vertex_batch_templates_20261112/metadata.json) |
 
 ---
 
@@ -43,19 +43,25 @@ Welcome to the **Agnostic MLOps & Continuous Training Framework (`fedex-mlops` /
 - [`src/mdk/model/registry/__init__.py`](../src/mdk/model/registry/__init__.py) — Model Registry facade including `import_model_evaluation_to_vertex` and `upload_model_card`.
 - [`src/mdk/model/registry/strategies.py`](../src/mdk/model/registry/strategies.py) — Native Vertex AI Model Registry `AliasModelStrategy` (`champion` / `challenger`).
 
-### Composable Slot Catalog & Single KFP Pipeline (`templates/`)
-- **Pipeline Template**: [`templates/pipelines/e2e_ct_pipeline/pipeline.py`](../templates/pipelines/e2e_ct_pipeline/pipeline.py) (`preprocess -> train -> evaluate -> dsl.If(is_blessed == True) [serve -> monitor]`) with its `SLOT_CONTRACTS` and [`scaffold/`](../templates/pipelines/e2e_ct_pipeline/scaffold/pipeline_config.yml) (default model config for `mdk init`).
+### Composable Slot Catalog & KFP Pipelines (`templates/`)
+- **Pipeline Templates**:
+  - [`templates/pipelines/e2e_ct_pipeline/pipeline.py`](../templates/pipelines/e2e_ct_pipeline/pipeline.py) (`preprocess -> train -> evaluate -> dsl.If(is_blessed == True) [serve -> monitor]`) with its `SLOT_CONTRACTS` and [`scaffold/`](../templates/pipelines/e2e_ct_pipeline/scaffold/pipeline_config.yml).
+  - [`templates/pipelines/ct_training_pipeline/pipeline.py`](../templates/pipelines/ct_training_pipeline/pipeline.py) (`preprocess -> train -> evaluate -> dsl.If(is_blessed == True) [register]`) and [`templates/pipelines/batch_inference_pipeline/pipeline.py`](../templates/pipelines/batch_inference_pipeline/pipeline.py) (`batch_predict -> dsl.If(run_monitoring == True) [monitor]`) with dual-pipeline [`scaffold/`](../templates/pipelines/batch_inference_pipeline/scaffold/pipeline_config.yml) (see [`README_BATCH_JOB.md`](../README_BATCH_JOB.md)).
 - **Slots**:
   - `preprocess`: [`templates/preprocessing/bq_tabular/component.py`](../templates/preprocessing/bq_tabular/component.py) and [`templates/preprocessing/vertex_feature_store/component.py`](../templates/preprocessing/vertex_feature_store/component.py) (see [`README_FEATURE_STORE_GOVERNANCE_DEMO.md`](../README_FEATURE_STORE_GOVERNANCE_DEMO.md))
-  - `train`: [`templates/training/xgboost_sklearn/component.py`](../templates/training/xgboost_sklearn/component.py) and [`templates/training/random_forest_sklearn/component.py`](../templates/training/random_forest_sklearn/component.py) (see [`README_RANDOM_FOREST_DEMO.md`](../README_RANDOM_FOREST_DEMO.md))
+  - `train`: [`templates/training/xgboost_sklearn/component.py`](../templates/training/xgboost_sklearn/component.py), [`templates/training/random_forest_sklearn/component.py`](../templates/training/random_forest_sklearn/component.py), and [`templates/training/knn_sklearn/component.py`](../templates/training/knn_sklearn/component.py)
   - `evaluate`: [`templates/evaluation/champion_challenger/component.py`](../templates/evaluation/champion_challenger/component.py)
+  - `register`: [`templates/registration/vertex_model_registry/component.py`](../templates/registration/vertex_model_registry/component.py)
   - `serve`: [`templates/serving/vertex_online_endpoint/component.py`](../templates/serving/vertex_online_endpoint/component.py)
+  - `batch_predict`: [`templates/serving/vertex_batch_prediction/component.py`](../templates/serving/vertex_batch_prediction/component.py) (`src/mdk/model/batch/`)
   - `monitor`: [`templates/monitoring/vertex_drift_monitor/component.py`](../templates/monitoring/vertex_drift_monitor/component.py)
 - **Container Images**: [`templates/images/standard/Dockerfile`](../templates/images/standard/Dockerfile) and [`templates/images/serving/Dockerfile`](../templates/images/serving/Dockerfile) ([`app/main.py`](../templates/images/serving/app/main.py)).
 
 ### Config-Only Model Instances (`models/`)
-- **`shipment_delay_demo` (XGBoost)**: [`models/shipment_delay_demo/config/pipeline_config.yml`](../models/shipment_delay_demo/config/pipeline_config.yml) & [`models/shipment_delay_demo/config/config.yml`](../models/shipment_delay_demo/config/config.yml).
-- **`shipment_delay_rf` (Random Forest)**: [`models/shipment_delay_rf/config/pipeline_config.yml`](../models/shipment_delay_rf/config/pipeline_config.yml) & [`models/shipment_delay_rf/config/config.yml`](../models/shipment_delay_rf/config/config.yml).
+- **`shipment_delay_demo` (XGBoost Online)**: [`models/shipment_delay_demo/config/pipeline_config.yml`](../models/shipment_delay_demo/config/pipeline_config.yml) & [`models/shipment_delay_demo/config/config.yml`](../models/shipment_delay_demo/config/config.yml).
+- **`shipment_delay_rf` (Random Forest Online)**: [`models/shipment_delay_rf/config/pipeline_config.yml`](../models/shipment_delay_rf/config/pipeline_config.yml) & [`models/shipment_delay_rf/config/config.yml`](../models/shipment_delay_rf/config/config.yml).
+- **`shipment_delay_knn` (KNN + Feature Store Online)**: [`models/shipment_delay_knn/config/pipeline_config.yml`](../models/shipment_delay_knn/config/pipeline_config.yml) & [`models/shipment_delay_knn/config/config.yml`](../models/shipment_delay_knn/config/config.yml).
+- **`shipment_delay_batch` (XGBoost Decoupled Batch Job)**: [`models/shipment_delay_batch/config/pipeline_config.yml`](../models/shipment_delay_batch/config/pipeline_config.yml) & [`models/shipment_delay_batch/config/config.yml`](../models/shipment_delay_batch/config/config.yml).
 
 ### Infrastructure & Continuous Training Webhook (`infra/` & `services/`)
 - [`infra/terraform-lite/main.tf`](../infra/terraform-lite/main.tf) — Native GCP resources (GCS, BigQuery, Artifact Registry, Service Accounts, and GitHub Actions Workload Identity Federation `github-actions-dev-pool` / `github-oidc`).
