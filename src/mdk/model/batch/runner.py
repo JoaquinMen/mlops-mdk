@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import logging
 import re
+import time
 from typing import Any
 
 from google.cloud import aiplatform, aiplatform_v1, bigquery
@@ -24,6 +25,7 @@ logger = logging.getLogger(__name__)
 RESERVED_OUTPUT_COLUMNS = frozenset(
     {
         "prediction",
+        "prediction_error",
         "prediction_errors",
         "prediction_score",
         "prediction_timestamp",
@@ -31,6 +33,43 @@ RESERVED_OUTPUT_COLUMNS = frozenset(
         "model_version_id",
     }
 )
+
+
+_TERMINAL_SUCCESS_STATES = frozenset(
+    {
+        aiplatform_v1.JobState.JOB_STATE_SUCCEEDED,
+        aiplatform_v1.JobState.JOB_STATE_PARTIALLY_SUCCEEDED,
+    }
+)
+_TERMINAL_FAILURE_STATES = frozenset(
+    {
+        aiplatform_v1.JobState.JOB_STATE_FAILED,
+        aiplatform_v1.JobState.JOB_STATE_CANCELLED,
+        aiplatform_v1.JobState.JOB_STATE_EXPIRED,
+    }
+)
+
+
+def _wait_for_v1_batch_job(
+    job_client: aiplatform_v1.JobServiceClient,
+    job_name: str,
+    poll_interval_seconds: float = 15.0,
+) -> Any:
+    """Polls GAPIC JobServiceClient until the BatchPredictionJob reaches a terminal JobState."""
+    while True:
+        current = job_client.get_batch_prediction_job(name=job_name)
+        state = getattr(current, "state", None)
+        if state in _TERMINAL_SUCCESS_STATES:
+            return current
+        if state in _TERMINAL_FAILURE_STATES:
+            err_obj = getattr(current, "error", None)
+            err_msg = getattr(err_obj, "message", "") or str(err_obj or "")
+            state_label = getattr(state, "name", str(state))
+            raise RuntimeError(
+                f"Vertex AI BatchPredictionJob '{job_name}' ended in state "
+                f"{state_label}: {err_msg}"
+            )
+        time.sleep(poll_interval_seconds)
 
 
 def _format_uri(template_uri: str, gcp: mdk.config.GCPConfig) -> str:
@@ -74,18 +113,26 @@ def _build_prediction_score_sql(prediction_field: Any | None) -> str:
             "SAFE_CAST(JSON_VALUE(`prediction`, '$[0]') AS FLOAT64)"
             ")"
         )
+    if ftype in {"RECORD", "STRUCT"}:
+        return (
+            "COALESCE("
+            "SAFE_CAST(JSON_VALUE(TO_JSON_STRING(`prediction`), '$') AS FLOAT64), "
+            "SAFE_CAST(JSON_VALUE(TO_JSON_STRING(`prediction`), '$[0]') AS FLOAT64)"
+            ")"
+        )
     return "SAFE_CAST(CAST(`prediction` AS STRING) AS FLOAT64)"
 
 
 def _build_error_predicate_sql(error_field: Any | None) -> str:
     if error_field is None:
         return "FALSE"
+    col_name = getattr(error_field, "name", "prediction_errors") or "prediction_errors"
     mode = (getattr(error_field, "mode", "") or "").upper()
     if mode == "REPEATED":
-        return "ARRAY_LENGTH(`prediction_errors`) > 0"
+        return f"ARRAY_LENGTH(`{col_name}`) > 0"
     return (
-        "`prediction_errors` IS NOT NULL "
-        "AND TRIM(CAST(`prediction_errors` AS STRING)) NOT IN ('', '[]', 'null')"
+        f"`{col_name}` IS NOT NULL "
+        f"AND TRIM(CAST(`{col_name}` AS STRING)) NOT IN ('', '[]', 'null')"
     )
 
 
@@ -189,7 +236,10 @@ def run_batch_prediction_and_consolidate(
         "sync": True,
     }
 
-    if cfg.excluded_fields:
+    # Always submit BigQuery/JSONL jobs via GAPIC JobServiceClient with instance_type="object"
+    # because Vertex AI defaults `bigquery` batch prediction inputs to positional JSON arrays
+    # (`instance_type="array"`) unless `InstanceConfig(instance_type="object")` is explicitly set.
+    if cfg.instances_format in {"bigquery", "jsonl"} or cfg.excluded_fields:
         input_cfg = aiplatform_v1.BatchPredictionJob.InputConfig(
             instances_format=cfg.instances_format,
             bigquery_source=(
@@ -240,12 +290,28 @@ def run_batch_prediction_and_consolidate(
             parent=f"projects/{gcp.project_id}/locations/{gcp.region}",
             batch_prediction_job=v1_job_req,
         )
-        batch_job = aiplatform.BatchPredictionJob(
-            batch_prediction_job_name=created_v1.name
-        )
-        batch_job.wait()
+        batch_job = _wait_for_v1_batch_job(job_client, str(created_v1.name))
     else:
         batch_job = model_obj.batch_predict(**common_kwargs)
+
+    job_resource_name = str(
+        getattr(batch_job, "resource_name", None) or getattr(batch_job, "name", "")
+    )
+
+    completion_stats = getattr(batch_job, "completion_stats", None)
+    raw_succ = getattr(completion_stats, "successful_count", 0)
+    raw_fail = getattr(completion_stats, "failed_count", 0)
+    succ_count = int(raw_succ) if isinstance(raw_succ, (int, float)) and not isinstance(raw_succ, bool) else 0
+    fail_count = int(raw_fail) if isinstance(raw_fail, (int, float)) and not isinstance(raw_fail, bool) else 0
+    if succ_count + fail_count > 0:
+        job_err_rate = fail_count / (succ_count + fail_count)
+        if job_err_rate > cfg.max_error_rate:
+            raise RuntimeError(
+                f"BatchPredictionJob row error rate {job_err_rate:.4f} "
+                f"({fail_count}/{succ_count + fail_count}) exceeded "
+                f"max_error_rate={cfg.max_error_rate:.4f}. Canonical output "
+                f"'{canonical_table_fqn or resolved_output_uri}' was not modified."
+            )
 
     output_info = getattr(batch_job, "output_info", None)
 
@@ -254,7 +320,7 @@ def run_batch_prediction_and_consolidate(
             getattr(output_info, "gcs_output_directory", None) or resolved_output_uri
         )
         return BatchPredictionResult(
-            batch_job_resource_name=str(batch_job.resource_name),
+            batch_job_resource_name=job_resource_name,
             model_resource_name=versioned_model_name,
             model_version_id=model_version_id,
             canonical_output_uri=str(gcs_out_dir),
@@ -281,7 +347,8 @@ def run_batch_prediction_and_consolidate(
         if fname not in RESERVED_OUTPUT_COLUMNS:
             passthrough_cols.append(fname)
 
-    err_predicate = _build_error_predicate_sql(schema_by_name.get("prediction_errors"))
+    err_field = schema_by_name.get("prediction_errors") or schema_by_name.get("prediction_error")
+    err_predicate = _build_error_predicate_sql(err_field)
     stats_sql = (
         f"SELECT COUNT(*) AS total_rows, "
         f"COUNTIF({err_predicate}) AS failed_rows "
@@ -293,7 +360,7 @@ def run_batch_prediction_and_consolidate(
 
     if total_rows == 0:
         raise RuntimeError(
-            f"BatchPredictionJob '{batch_job.resource_name}' produced 0 rows in '{temp_table_fqn}'."
+            f"BatchPredictionJob '{job_resource_name}' produced 0 rows in '{temp_table_fqn}'."
         )
 
     error_rate = failed_rows / total_rows
@@ -365,6 +432,12 @@ def run_batch_prediction_and_consolidate(
     bq_client.query(tx_sql, job_config=tx_cfg).result()
 
     bq_client.delete_table(temp_table_fqn, not_found_ok=True)
+    temp_table_short = temp_table_fqn.rsplit(".", 1)[-1]
+    if temp_table_short.startswith("predictions_"):
+        errors_table_fqn = validate_bq_table_identifier(
+            f"{dataset_fqn}.errors_{temp_table_short.removeprefix('predictions_')}"
+        )
+        bq_client.delete_table(errors_table_fqn, not_found_ok=True)
     logger.info(
         "Consolidated %d batch predictions into '%s' (window=%s) and dropped temp table '%s'.",
         total_rows,
@@ -386,7 +459,7 @@ def run_batch_prediction_and_consolidate(
     )
 
     return BatchPredictionResult(
-        batch_job_resource_name=str(batch_job.resource_name),
+        batch_job_resource_name=job_resource_name,
         model_resource_name=versioned_model_name,
         model_version_id=model_version_id,
         canonical_output_uri=f"bq://{canonical_table_fqn}",

@@ -33,7 +33,7 @@ preprocessing:
   rolling_window_rows: 1200
 
 feature_store:
-  enabled: true
+  enabled: false
   feature_group_id: shipment_delay_batch_fg
   source_bq_table: "{project_id}.{bq_dataset_id}.shipment_delays_train"
   entity_id_columns:

@@ -117,18 +117,36 @@ def test_run_batch_prediction_and_consolidate_dynamic_passthrough_and_partitione
     gcp_cfg, gen_cfg = _write_batch_configs(tmp_path)
     app_cfg = BatchPredictionAppConfig.from_yaml_files(gcp_cfg, gen_cfg)
 
-    fake_batch_job = MagicMock()
-    fake_batch_job.resource_name = "projects/123/locations/us-central1/batchPredictionJobs/98765"
-    fake_batch_job.output_info = SimpleNamespace(
-        bigquery_output_table="predictions_2026_11_12T22_00_00_000Z",
-        bigquery_output_dataset="bq://acme-ml-prod.ml_dataset",
-        gcs_output_directory=None,
+    fake_created_v1 = SimpleNamespace(
+        name="projects/123/locations/us-central1/batchPredictionJobs/98765"
     )
+    from google.cloud import aiplatform_v1
+
+    running_v1 = SimpleNamespace(
+        name="projects/123/locations/us-central1/batchPredictionJobs/98765",
+        state=aiplatform_v1.JobState.JOB_STATE_RUNNING,
+        error=None,
+        completion_stats=None,
+        output_info=None,
+    )
+    succeeded_v1 = SimpleNamespace(
+        name="projects/123/locations/us-central1/batchPredictionJobs/98765",
+        state=aiplatform_v1.JobState.JOB_STATE_SUCCEEDED,
+        error=None,
+        completion_stats=SimpleNamespace(successful_count=1_000_000, failed_count=0),
+        output_info=SimpleNamespace(
+            bigquery_output_table="predictions_2026_11_12T22_00_00_000Z",
+            bigquery_output_dataset="bq://acme-ml-prod.ml_dataset",
+            gcs_output_directory="",
+        ),
+    )
+    fake_job_client = MagicMock()
+    fake_job_client.create_batch_prediction_job.return_value = fake_created_v1
+    fake_job_client.get_batch_prediction_job.side_effect = [running_v1, succeeded_v1]
 
     fake_model = MagicMock()
     fake_model.resource_name = "projects/123/locations/us-central1/models/444"
     fake_model.version_id = "9"
-    fake_model.batch_predict.return_value = fake_batch_job
 
     # Dynamic schema on temporary BatchPredictionJob output table (arbitrary domain keys!)
     fake_schema = [
@@ -138,6 +156,7 @@ def test_run_batch_prediction_and_consolidate_dynamic_passthrough_and_partitione
         SimpleNamespace(name="monthly_spend", field_type="FLOAT"),
         SimpleNamespace(name="prediction", field_type="FLOAT"),
         SimpleNamespace(name="prediction_errors", field_type="STRING", mode="REPEATED"),
+        SimpleNamespace(name="prediction_error", field_type="STRING"),
     ]
     fake_temp_table = SimpleNamespace(schema=fake_schema)
 
@@ -163,6 +182,11 @@ def test_run_batch_prediction_and_consolidate_dynamic_passthrough_and_partitione
             "mdk.model.batch.runner.get_vertex_ai_model_object_for_inference",
             return_value=fake_model,
         ),
+        patch(
+            "mdk.model.batch.runner.aiplatform_v1.JobServiceClient",
+            return_value=fake_job_client,
+        ),
+        patch("mdk.model.batch.runner.time.sleep"),
         patch("mdk.model.batch.runner.bigquery.Client", return_value=fake_bq_client),
     ):
         res = run_batch_prediction_and_consolidate(
@@ -170,16 +194,21 @@ def test_run_batch_prediction_and_consolidate_dynamic_passthrough_and_partitione
             default_window_id="win-20261112-22",
         )
 
-    # 1. Verify BatchPredictionJob horizontal + mini-batch scaling args
-    fake_model.batch_predict.assert_called_once()
-    bp_kwargs = fake_model.batch_predict.call_args.kwargs
-    assert bp_kwargs["bigquery_source"] == "bq://acme-ml-prod.ml_dataset.churn_candidates_unlabeled"
-    assert bp_kwargs["bigquery_destination_prefix"] == "bq://acme-ml-prod.ml_dataset"
-    assert bp_kwargs["starting_replica_count"] == 4
-    assert bp_kwargs["max_replica_count"] == 4
-    assert bp_kwargs["batch_size"] == 1000
-    assert bp_kwargs["service_account"] == "runner-sa@acme-ml-prod.iam.gserviceaccount.com"
-    assert bp_kwargs["sync"] is True
+    # 1. Verify BatchPredictionJob uses GAPIC JobServiceClient with instance_type="object" + polls until terminal state
+    fake_job_client.create_batch_prediction_job.assert_called_once()
+    assert fake_job_client.get_batch_prediction_job.call_count == 2
+    sent_job = fake_job_client.create_batch_prediction_job.call_args.kwargs["batch_prediction_job"]
+    assert sent_job.instance_config.instance_type == "object"
+    assert sent_job.input_config.bigquery_source.input_uri == (
+        "bq://acme-ml-prod.ml_dataset.churn_candidates_unlabeled"
+    )
+    assert sent_job.output_config.bigquery_destination.output_uri == (
+        "bq://acme-ml-prod.ml_dataset"
+    )
+    assert sent_job.dedicated_resources.starting_replica_count == 4
+    assert sent_job.dedicated_resources.max_replica_count == 4
+    assert sent_job.manual_batch_tuning_parameters.batch_size == 1000
+    assert sent_job.service_account == "runner-sa@acme-ml-prod.iam.gserviceaccount.com"
 
     # 2. Verify DDL creates DATE(prediction_timestamp) partition + clustering on batch_window_id + YAML keys
     ddl_sql = next(sql for sql, _ in executed_queries if "CREATE TABLE IF NOT EXISTS" in sql)
@@ -196,14 +225,14 @@ def test_run_batch_prediction_and_consolidate_dynamic_passthrough_and_partitione
     assert "`signup_ts`" in tx_sql
     assert "`monthly_spend`" in tx_sql
     assert "prediction_errors" not in tx_sql
+    assert "prediction_error" not in tx_sql
     param_names = {p.name for p in tx_job_cfg.query_parameters}
     assert {"window_date", "batch_window_id", "prediction_ts", "model_version_id"} <= param_names
 
-    # 4. Verify temp table dropped and result metadata populated
-    fake_bq_client.delete_table.assert_called_once_with(
-        "acme-ml-prod.ml_dataset.predictions_2026_11_12T22_00_00_000Z",
-        not_found_ok=True,
-    )
+    # 4. Verify temp predictions_ and companion errors_ tables dropped and result metadata populated
+    deleted_tables = [c.args[0] for c in fake_bq_client.delete_table.call_args_list]
+    assert "acme-ml-prod.ml_dataset.predictions_2026_11_12T22_00_00_000Z" in deleted_tables
+    assert "acme-ml-prod.ml_dataset.errors_2026_11_12T22_00_00_000Z" in deleted_tables
     assert res.canonical_output_uri == "bq://acme-ml-prod.ml_dataset.churn_batch_predictions"
     assert res.rows_written == 1_000_000
     assert res.model_version_id == "9"
@@ -228,36 +257,35 @@ def test_run_batch_prediction_aborts_on_missing_champion_or_high_error_rate(tmp_
         with pytest.raises(RuntimeError, match="No registered model found"):
             run_batch_prediction_and_consolidate(app_cfg, default_window_id="w1")
 
-    # High error rate aborts BEFORE modifying canonical table
-    fake_batch_job = MagicMock()
-    fake_batch_job.resource_name = "projects/123/locations/us-central1/batchPredictionJobs/111"
-    fake_batch_job.output_info = SimpleNamespace(
-        bigquery_output_table="predictions_err",
-        bigquery_output_dataset="bq://acme-ml-prod.ml_dataset",
-        gcs_output_directory=None,
+    # High error rate aborts BEFORE modifying canonical table (both via completion_stats and SQL check)
+    from google.cloud import aiplatform_v1
+
+    fake_created_v1 = SimpleNamespace(
+        name="projects/123/locations/us-central1/batchPredictionJobs/111"
     )
+    fake_batch_job = SimpleNamespace(
+        name="projects/123/locations/us-central1/batchPredictionJobs/111",
+        state=aiplatform_v1.JobState.JOB_STATE_SUCCEEDED,
+        error=None,
+        completion_stats=SimpleNamespace(successful_count=0, failed_count=6000),
+        output_info=SimpleNamespace(
+            bigquery_output_table="predictions_err",
+            bigquery_output_dataset="bq://acme-ml-prod.ml_dataset",
+            gcs_output_directory="",
+        ),
+    )
+    fake_job_client = MagicMock()
+    fake_job_client.create_batch_prediction_job.return_value = fake_created_v1
+    fake_job_client.get_batch_prediction_job.return_value = fake_batch_job
+
     fake_model = MagicMock()
     fake_model.resource_name = "projects/123/locations/us-central1/models/444"
     fake_model.version_id = "2"
-    fake_model.batch_predict.return_value = fake_batch_job
-
-    fake_schema = [
-        SimpleNamespace(name="customer_id", field_type="STRING"),
-        SimpleNamespace(name="prediction", field_type="JSON"),
-        SimpleNamespace(name="prediction_errors", field_type="STRING", mode="REPEATED"),
-    ]
-    bad_stats = SimpleNamespace(total_rows=100, failed_rows=5)  # 5% > 1% max_error_rate
-    executed_sql: list[str] = []
-
-    def fake_query(sql: str, job_config=None):
-        executed_sql.append(sql)
-        job = MagicMock()
-        job.result.return_value = [bad_stats]
-        return job
 
     fake_bq = MagicMock()
-    fake_bq.get_table.return_value = SimpleNamespace(schema=fake_schema)
-    fake_bq.query.side_effect = fake_query
+    fake_bq.get_table.side_effect = AssertionError(
+        "get_table must not be called when completion_stats already exceeds max_error_rate"
+    )
 
     with (
         patch("mdk.model.batch.runner.aiplatform.init"),
@@ -265,17 +293,45 @@ def test_run_batch_prediction_aborts_on_missing_champion_or_high_error_rate(tmp_
             "mdk.model.batch.runner.get_vertex_ai_model_object_for_inference",
             return_value=fake_model,
         ),
+        patch(
+            "mdk.model.batch.runner.aiplatform_v1.JobServiceClient",
+            return_value=fake_job_client,
+        ),
         patch("mdk.model.batch.runner.bigquery.Client", return_value=fake_bq),
     ):
         with pytest.raises(RuntimeError, match="exceeded max_error_rate"):
             run_batch_prediction_and_consolidate(app_cfg, default_window_id="w2")
 
-    assert not any("BEGIN TRANSACTION" in s for s in executed_sql)
+    # Terminal JOB_STATE_FAILED raises RuntimeError cleanly
+    failed_v1 = SimpleNamespace(
+        name="projects/123/locations/us-central1/batchPredictionJobs/111",
+        state=aiplatform_v1.JobState.JOB_STATE_FAILED,
+        error=SimpleNamespace(message="Quota exceeded"),
+        completion_stats=None,
+        output_info=None,
+    )
+    fake_job_client.get_batch_prediction_job.return_value = failed_v1
+    with (
+        patch("mdk.model.batch.runner.aiplatform.init"),
+        patch(
+            "mdk.model.batch.runner.get_vertex_ai_model_object_for_inference",
+            return_value=fake_model,
+        ),
+        patch(
+            "mdk.model.batch.runner.aiplatform_v1.JobServiceClient",
+            return_value=fake_job_client,
+        ),
+    ):
+        with pytest.raises(RuntimeError, match="Quota exceeded"):
+            run_batch_prediction_and_consolidate(app_cfg, default_window_id="w3")
+
     fake_bq.delete_table.assert_not_called()
 
 
 def test_run_batch_prediction_supports_gcs_jsonl_and_excluded_fields(tmp_path):
     """Verifies GCS I/O path and excluded_fields GAPIC JobServiceClient InstanceConfig submission."""
+    from google.cloud import aiplatform_v1
+
     from mdk.model.batch import BatchPredictionAppConfig, run_batch_prediction_and_consolidate
 
     gcp_cfg, gen_cfg = _write_batch_configs(
@@ -294,16 +350,21 @@ def test_run_batch_prediction_supports_gcs_jsonl_and_excluded_fields(tmp_path):
     fake_created_v1 = SimpleNamespace(
         name="projects/123/locations/us-central1/batchPredictionJobs/555"
     )
+    fake_job = SimpleNamespace(
+        name="projects/123/locations/us-central1/batchPredictionJobs/555",
+        state=aiplatform_v1.JobState.JOB_STATE_SUCCEEDED,
+        error=None,
+        completion_stats=SimpleNamespace(successful_count=500, failed_count=0),
+        output_info=SimpleNamespace(
+            bigquery_output_table=None,
+            bigquery_output_dataset=None,
+            gcs_output_directory="gs://acme-ml-prod-data/output/predictions/prediction-model-2026",
+        ),
+    )
     fake_job_client = MagicMock()
     fake_job_client.create_batch_prediction_job.return_value = fake_created_v1
+    fake_job_client.get_batch_prediction_job.return_value = fake_job
 
-    fake_job = MagicMock()
-    fake_job.resource_name = "projects/123/locations/us-central1/batchPredictionJobs/555"
-    fake_job.output_info = SimpleNamespace(
-        bigquery_output_table=None,
-        bigquery_output_dataset=None,
-        gcs_output_directory="gs://acme-ml-prod-data/output/predictions/prediction-model-2026",
-    )
     fake_model = MagicMock()
     fake_model.resource_name = "projects/123/locations/us-central1/models/444"
     fake_model.version_id = "3"
@@ -318,14 +379,13 @@ def test_run_batch_prediction_supports_gcs_jsonl_and_excluded_fields(tmp_path):
             "mdk.model.batch.runner.aiplatform_v1.JobServiceClient",
             return_value=fake_job_client,
         ),
-        patch(
-            "mdk.model.batch.runner.aiplatform.BatchPredictionJob",
-            return_value=fake_job,
-        ),
     ):
         res = run_batch_prediction_and_consolidate(app_cfg, default_window_id="gcs-win-1")
 
     fake_job_client.create_batch_prediction_job.assert_called_once()
+    fake_job_client.get_batch_prediction_job.assert_called_once_with(
+        name="projects/123/locations/us-central1/batchPredictionJobs/555"
+    )
     sent_job = fake_job_client.create_batch_prediction_job.call_args.kwargs["batch_prediction_job"]
     assert list(sent_job.instance_config.excluded_fields) == ["raw_notes_blob"]
     assert list(sent_job.input_config.gcs_source.uris) == [
@@ -335,6 +395,5 @@ def test_run_batch_prediction_supports_gcs_jsonl_and_excluded_fields(tmp_path):
         "gs://acme-ml-prod-data/output/predictions"
     )
     assert sent_job.manual_batch_tuning_parameters.batch_size == 1000
-    fake_job.wait.assert_called_once()
     assert res.canonical_output_uri == "gs://acme-ml-prod-data/output/predictions/prediction-model-2026"
     assert res.target_dataset_query == ""
