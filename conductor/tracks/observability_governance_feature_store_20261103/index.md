@@ -8,4 +8,4 @@
 - **[Specification (`spec.md`)](./spec.md)** — Functional requirements, template-agnostic `FeatureContract` design, MLMD/Dataplex observability lineage, Model Registry `ModelEvaluation` & JSON Model Cards, and zero-copy Terraform Lite IaC.
 - **[Implementation Plan (`plan.md`)](./plan.md)** — Completed TDD implementation plan aligned with `template-agnostic-cli` guardrails.
 - **[Track Metadata (`metadata.json`)](./metadata.json)** — Machine-readable track status and timestamps.
-- **[Client Demo Walkthrough (`../../../README_FEATURE_STORE_GOVERNANCE_DEMO.md`)](../../../README_FEATURE_STORE_GOVERNANCE_DEMO.md)** — Step-by-step live demo runbook and 4-screen GCP Console visual walkthrough.
+- **[Client Demo Walkthrough (`../../../docs/demo/README_FEATURE_STORE_GOVERNANCE_DEMO.md`)](../../../docs/demo/README_FEATURE_STORE_GOVERNANCE_DEMO.md)** — Step-by-step live demo runbook and 4-screen GCP Console visual walkthrough.

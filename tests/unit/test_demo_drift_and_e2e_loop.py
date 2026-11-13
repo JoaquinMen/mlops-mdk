@@ -384,13 +384,14 @@ def test_cicd_workflows_and_readme_extension_contracts():
         "vertex_batch_predict",
         "RunInference",
         "BYOC",
-        "README_BATCH_JOB.md",
+        "docs/demo/README_BATCH_JOB_DEMO.md",
+        "docs/demo/README_BATCH_JOB.md",
     ):
         assert required_topic in readme_text, f"Missing '{required_topic}' in README.md"
 
 
 def test_shipment_delay_batch_model_scripts_and_readme_batch_job(tmp_path, monkeypatch):
-    """Verifies shipment_delay_batch validates offline, seed_data & simulate_drift handle batch input_uri, and README_BATCH_JOB.md exists."""
+    """Verifies shipment_delay_batch validates offline, seed_data & simulate_drift handle batch input_uri, and docs/demo/ guides exist."""
     repo_root = pathlib.Path(__file__).resolve().parents[2]
     monkeypatch.chdir(repo_root)
 
@@ -468,8 +469,19 @@ def test_shipment_delay_batch_model_scripts_and_readme_batch_job(tmp_path, monke
         elif state_file.is_file():
             state_file.unlink()
 
-    readme_batch = repo_root / "README_BATCH_JOB.md"
-    assert readme_batch.is_file()
+    # Verify all demo walkthroughs live under docs/demo/ and zero README_*.md files remain at repo root
+    assert list(repo_root.glob("README_*.md")) == []
+    demo_dir = repo_root / "docs" / "demo"
+    for expected_doc in (
+        "README_RANDOM_FOREST_DEMO.md",
+        "README_FEATURE_STORE_GOVERNANCE_DEMO.md",
+        "README_KNN_FEATURE_STORE_DEMO.md",
+        "README_BATCH_JOB.md",
+        "README_BATCH_JOB_DEMO.md",
+    ):
+        assert (demo_dir / expected_doc).is_file(), f"Missing docs/demo/{expected_doc}"
+
+    readme_batch = demo_dir / "README_BATCH_JOB.md"
     rb_text = readme_batch.read_text(encoding="utf-8")
     for required in (
         "shipment_delay_batch_training",
@@ -484,5 +496,18 @@ def test_shipment_delay_batch_model_scripts_and_readme_batch_job(tmp_path, monke
         "simulate_drift.py",
         "ct-submission-service",
     ):
-        assert required in rb_text, f"Missing '{required}' in README_BATCH_JOB.md"
+        assert required in rb_text, f"Missing '{required}' in docs/demo/README_BATCH_JOB.md"
+
+    readme_batch_demo = demo_dir / "README_BATCH_JOB_DEMO.md"
+    rbd_text = readme_batch_demo.read_text(encoding="utf-8")
+    for required in (
+        "Client Demo Guide",
+        "GCP Console Checkpoint #1",
+        "GCP Console Checkpoint #5",
+        "shipment_delay_batch_training",
+        "shipment_delay_batch_inference",
+        "batch_window_id",
+        "README_BATCH_JOB.md",
+    ):
+        assert required in rbd_text, f"Missing '{required}' in docs/demo/README_BATCH_JOB_DEMO.md"
 

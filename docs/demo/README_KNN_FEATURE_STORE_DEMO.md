@@ -13,13 +13,13 @@ This runbook answers two common client & engineering questions and walks through
 
 | Layer | Component / Path | Action Required | What to Tell the Client |
 | :--- | :--- | :---: | :--- |
-| **Canonical KFP Pipeline** | [`templates/pipelines/e2e_ct_pipeline/pipeline.py`](./templates/pipelines/e2e_ct_pipeline/pipeline.py) | **0 changes** | *"Every model—XGBoost, Random Forest, or KNN—runs on the exact same orchestration DAG. Nothing in the pipeline code changes."* |
-| **Preprocess Slot (Feature Store)** | [`templates/preprocessing/vertex_feature_store/component.py`](./templates/preprocessing/vertex_feature_store/component.py) | **Already in catalog (bound in YAML)** | *"Instead of raw table reads, this slot syncs a zero-copy BigQuery-backed Vertex AI FeatureGroup, runs a leak-free Point-in-Time `AS OF` join, and stamps SHA-256 schema lineage onto every dataset split."* |
-| **Train Slot (KNN)** | [`templates/training/knn_sklearn/component.py`](./templates/training/knn_sklearn/component.py) | **New catalog slot** | *"Implements the standard `train` slot contract using Scikit-Learn's `KNeighborsClassifier` wrapped with `StandardScaler` + `OneHotEncoder` inside `model.joblib` so feature scaling is baked into serving with zero skew."* |
-| **Evaluate Slot** | [`templates/evaluation/champion_challenger/component.py`](./templates/evaluation/champion_challenger/component.py) | **0 changes** | *"Evaluates the KNN model on the exact same holdout split, computes 21-point ROC/PR curves and confusion matrices, and propagates Feature Store lineage downstream."* |
-| **Serve Slot & Container** | [`templates/serving/vertex_online_endpoint/component.py`](./templates/serving/vertex_online_endpoint/component.py) & [`templates/images/serving/`](./templates/images/serving/Dockerfile) | **0 changes** | *"Deploys `model.joblib` to a dedicated endpoint, populates the Vertex AI Model Registry **Evaluations** tab, and writes `model_card.json` to GCS."* |
-| **Monitor & CT Plane** | [`templates/monitoring/vertex_drift_monitor/component.py`](./templates/monitoring/vertex_drift_monitor/component.py) + Cloud Run CT Service | **0 changes** | *"Provisions a dedicated `ModelMonitor` (`shipment-delay-knn-monitor`) wired into our existing Pub/Sub + Cloud Run continuous retraining loop."* |
-| **Model Instance** | [`models/shipment_delay_knn/`](./models/shipment_delay_knn/config/pipeline_config.yml) | **YAML config only** | *"Contains zero `.py` files—only `pipeline_config.yml`, `config.yml`, and `state/dev.yml`."* |
+| **Canonical KFP Pipeline** | [`templates/pipelines/e2e_ct_pipeline/pipeline.py`](../../templates/pipelines/e2e_ct_pipeline/pipeline.py) | **0 changes** | *"Every model—XGBoost, Random Forest, or KNN—runs on the exact same orchestration DAG. Nothing in the pipeline code changes."* |
+| **Preprocess Slot (Feature Store)** | [`templates/preprocessing/vertex_feature_store/component.py`](../../templates/preprocessing/vertex_feature_store/component.py) | **Already in catalog (bound in YAML)** | *"Instead of raw table reads, this slot syncs a zero-copy BigQuery-backed Vertex AI FeatureGroup, runs a leak-free Point-in-Time `AS OF` join, and stamps SHA-256 schema lineage onto every dataset split."* |
+| **Train Slot (KNN)** | [`templates/training/knn_sklearn/component.py`](../../templates/training/knn_sklearn/component.py) | **New catalog slot** | *"Implements the standard `train` slot contract using Scikit-Learn's `KNeighborsClassifier` wrapped with `StandardScaler` + `OneHotEncoder` inside `model.joblib` so feature scaling is baked into serving with zero skew."* |
+| **Evaluate Slot** | [`templates/evaluation/champion_challenger/component.py`](../../templates/evaluation/champion_challenger/component.py) | **0 changes** | *"Evaluates the KNN model on the exact same holdout split, computes 21-point ROC/PR curves and confusion matrices, and propagates Feature Store lineage downstream."* |
+| **Serve Slot & Container** | [`templates/serving/vertex_online_endpoint/component.py`](../../templates/serving/vertex_online_endpoint/component.py) & [`templates/images/serving/`](../../templates/images/serving/Dockerfile) | **0 changes** | *"Deploys `model.joblib` to a dedicated endpoint, populates the Vertex AI Model Registry **Evaluations** tab, and writes `model_card.json` to GCS."* |
+| **Monitor & CT Plane** | [`templates/monitoring/vertex_drift_monitor/component.py`](../../templates/monitoring/vertex_drift_monitor/component.py) + Cloud Run CT Service | **0 changes** | *"Provisions a dedicated `ModelMonitor` (`shipment-delay-knn-monitor`) wired into our existing Pub/Sub + Cloud Run continuous retraining loop."* |
+| **Model Instance** | [`models/shipment_delay_knn/`](../../models/shipment_delay_knn/config/pipeline_config.yml) | **YAML config only** | *"Contains zero `.py` files—only `pipeline_config.yml`, `config.yml`, and `state/dev.yml`."* |
 
 ```mermaid
 flowchart LR
@@ -92,11 +92,11 @@ uv run mdk rm shipment_delay_knn --yes
 
 ### Step 1: Show the Pluggable Feature Store & KNN Slots in `templates/`
 
-1. Open [`templates/preprocessing/vertex_feature_store/component.py`](./templates/preprocessing/vertex_feature_store/component.py):
+1. Open [`templates/preprocessing/vertex_feature_store/component.py`](../../templates/preprocessing/vertex_feature_store/component.py):
    - Syncs a zero-copy Vertex AI `FeatureGroup` (`get_or_create_feature_group`) over BigQuery.
    - Executes a Point-in-Time (`AS OF`) BigQuery query (`fetch_point_in_time_training_df`) so each observation only joins features with `f.dispatch_timestamp <= e.dispatch_timestamp`.
    - Stamps `feature_group_id`, `source_bq_uri`, `feature_contract_sha256`, `point_in_time_correct`, and `row_count` onto `train_dataset`, `val_dataset`, and `test_dataset`.
-2. Open [`templates/training/knn_sklearn/component.py`](./templates/training/knn_sklearn/component.py):
+2. Open [`templates/training/knn_sklearn/component.py`](../../templates/training/knn_sklearn/component.py):
    - Implements the exact same 7-parameter `train` slot contract (`gcp_config_filename`, `pipeline_config_filename`, `general_config_filename`, `train_dataset`, `val_dataset`, `trained_model`, `train_metrics`).
    - Wraps `StandardScaler` + `OneHotEncoder` + `KNeighborsClassifier` inside a single `model.joblib` pipeline and automatically filters out non-KNN hyperparameters inherited from cloned configs.
 
@@ -136,7 +136,7 @@ Expected output:
 
 ### Step 3: Bind Feature Store & KNN in YAML
 
-#### 1. [`models/shipment_delay_knn/config/pipeline_config.yml`](./models/shipment_delay_knn/config/pipeline_config.yml)
+#### 1. [`models/shipment_delay_knn/config/pipeline_config.yml`](../../models/shipment_delay_knn/config/pipeline_config.yml)
 
 Swap `preprocess` to `vertex_feature_store` and `train` to `knn_sklearn`:
 
@@ -159,7 +159,7 @@ Swap `preprocess` to `vertex_feature_store` and `train` to `knn_sklearn`:
      mem: 16G
 ```
 
-#### 2. [`models/shipment_delay_knn/config/config.yml`](./models/shipment_delay_knn/config/config.yml)
+#### 2. [`models/shipment_delay_knn/config/config.yml`](../../models/shipment_delay_knn/config/config.yml)
 
 Enable auto-registration of the new `FeatureGroup` on pipeline run (`register_feature_group_on_run: true`) and set KNN hyperparameters:
 

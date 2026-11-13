@@ -337,7 +337,7 @@ To schedule `<model>_training` and `<model>_batch_inference` independently while
 ### Additional Resources
 
 *   [GoogleCloudPlatform/mdk-lightweight (`batch_inference_pipeline`)](https://github.com/GoogleCloudPlatform/mdk-lightweight/blob/main/templates/model_products/main_product/pipelines/batch_inference_pipeline/pipeline.py) — Upstream MDK-Lightweight batch pipeline reference.
-*   [README_KNN_FEATURE_STORE_DEMO.md](../../../README_KNN_FEATURE_STORE_DEMO.md) — Reference structure and tone for `README_BATCH_JOB.md`.
+*   [README_KNN_FEATURE_STORE_DEMO.md](../../../docs/demo/README_KNN_FEATURE_STORE_DEMO.md) — Reference structure and tone for `docs/demo/README_BATCH_JOB.md` and `docs/demo/README_BATCH_JOB_DEMO.md`.
 
 ### Future Improvements
 

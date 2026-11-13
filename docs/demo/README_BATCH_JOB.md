@@ -1,6 +1,6 @@
 # Architecture & Lifecycle Guide: Managed Vertex AI Batch Prediction in MDK (`shipment_delay_batch`)
 
-This guide explains how `fedex-mlops` implements **managed Vertex AI Batch Inference (`BatchPredictionJob`)** as an endpoint-free alternative to 24/7 online `Vertex AI Endpoints`, why batch workloads require a decoupled two-pipeline topology compared to [`e2e_ct_pipeline`](./templates/pipelines/e2e_ct_pipeline/pipeline.py), how the platform scales to ~1,000,000+ rows without hardcoding domain schemas, and how to run the complete lifecycle from infrastructure provisioning through drift-triggered Continuous Training (CT).
+This guide explains how `fedex-mlops` implements **managed Vertex AI Batch Inference (`BatchPredictionJob`)** as an endpoint-free alternative to 24/7 online `Vertex AI Endpoints`, why batch workloads require a decoupled two-pipeline topology compared to [`e2e_ct_pipeline`](../../templates/pipelines/e2e_ct_pipeline/pipeline.py), how the platform scales to ~1,000,000+ rows without hardcoding domain schemas, and how to run the complete lifecycle from infrastructure provisioning through drift-triggered Continuous Training (CT).
 
 ---
 
@@ -8,11 +8,11 @@ This guide explains how `fedex-mlops` implements **managed Vertex AI Batch Infer
 
 Every architectural rule of MDK-Lightweight in this repository holds unchanged for batch models:
 
-1. **Pure YAML-Only Model Instances (`models/<name>/`)**: [`models/shipment_delay_batch/`](./models/shipment_delay_batch/config/pipeline_config.yml) contains **zero `.py` or `.jinja` files**—only declarative `pipeline_config.yml`, `config.yml`, and environment bindings under `state/<env>.yml`. Data scientists swap preprocessing (`bq_tabular` vs. `vertex_feature_store`), algorithms (`xgboost_sklearn`, `random_forest_sklearn`, `knn_sklearn`), worker sizing, or cron schedules strictly in YAML.
-2. **Pipeline Templates Own Their `SLOT_CONTRACTS` & `scaffold/`**: Both [`ct_training_pipeline`](./templates/pipelines/ct_training_pipeline/pipeline.py) and [`batch_inference_pipeline`](./templates/pipelines/batch_inference_pipeline/pipeline.py) declare static `SLOT_CONTRACTS` verified offline by `uv run mdk validate` before spending Cloud Build or Vertex AI compute, and ship ready-to-copy `scaffold/` configs for `mdk init`.
+1. **Pure YAML-Only Model Instances (`models/<name>/`)**: [`models/shipment_delay_batch/`](../../models/shipment_delay_batch/config/pipeline_config.yml) contains **zero `.py` or `.jinja` files**—only declarative `pipeline_config.yml`, `config.yml`, and environment bindings under `state/<env>.yml`. Data scientists swap preprocessing (`bq_tabular` vs. `vertex_feature_store`), algorithms (`xgboost_sklearn`, `random_forest_sklearn`, `knn_sklearn`), worker sizing, or cron schedules strictly in YAML.
+2. **Pipeline Templates Own Their `SLOT_CONTRACTS` & `scaffold/`**: Both [`ct_training_pipeline`](../../templates/pipelines/ct_training_pipeline/pipeline.py) and [`batch_inference_pipeline`](../../templates/pipelines/batch_inference_pipeline/pipeline.py) declare static `SLOT_CONTRACTS` verified offline by `uv run mdk validate` before spending Cloud Build or Vertex AI compute, and ship ready-to-copy `scaffold/` configs for `mdk init`.
 3. **100% Domain- and Template-Agnostic Core (`src/mdk/` & `templates/`)**:
-   - **Zero hardcoded primary keys in serving**: [`templates/images/serving/app/main.py`](./templates/images/serving/app/main.py) inspects `model.feature_names_in_` dynamically from the loaded `model.joblib` artifact (with an optional `feature_columns.json` fallback) and slices `df = df[expected_features]`. Whether an input BigQuery table carries `shipment_id`, `customer_uuid`, composite tenant keys, or event timestamps, `/predict` ignores extra passthrough columns automatically while still returning `HTTP 422` if any required model feature is missing.
-   - **Zero hardcoded schemas in BigQuery consolidation**: [`src/mdk/model/batch/runner.py`](./src/mdk/model/batch/runner.py) inspects `bq_client.get_table(temp_table).schema` at runtime to copy all passthrough source columns into the canonical output table alongside generic MLOps audit columns (`prediction_score`, `prediction_timestamp`, `batch_window_id`, `model_version_id`). Optional clustering keys (such as `clustering_columns: ["shipment_id"]`) live exclusively inside `models/<model>/config/config.yml`.
+   - **Zero hardcoded primary keys in serving**: [`templates/images/serving/app/main.py`](../../templates/images/serving/app/main.py) inspects `model.feature_names_in_` dynamically from the loaded `model.joblib` artifact (with an optional `feature_columns.json` fallback) and slices `df = df[expected_features]`. Whether an input BigQuery table carries `shipment_id`, `customer_uuid`, composite tenant keys, or event timestamps, `/predict` ignores extra passthrough columns automatically while still returning `HTTP 422` if any required model feature is missing.
+   - **Zero hardcoded schemas in BigQuery consolidation**: [`src/mdk/model/batch/runner.py`](../../src/mdk/model/batch/runner.py) inspects `bq_client.get_table(temp_table).schema` at runtime to copy all passthrough source columns into the canonical output table alongside generic MLOps audit columns (`prediction_score`, `prediction_timestamp`, `batch_window_id`, `model_version_id`). Optional clustering keys (such as `clustering_columns: ["shipment_id"]`) live exclusively inside `models/<model>/config/config.yml`.
 
 ---
 
@@ -20,7 +20,7 @@ Every architectural rule of MDK-Lightweight in this repository holds unchanged f
 
 ### Why Not Just Swap the `serve` Slot Inside `e2e_ct_pipeline`?
 
-In [`e2e_ct_pipeline/pipeline.py`](./templates/pipelines/e2e_ct_pipeline/pipeline.py), `serve` and `monitor` execute inside `dsl.If(evaluate_task.outputs["is_blessed"] == True)`. That coupling fits **online** serving—where promoting a new `@champion` immediately updates live `Endpoint` traffic—but breaks **batch** workloads in three ways:
+In [`e2e_ct_pipeline/pipeline.py`](../../templates/pipelines/e2e_ct_pipeline/pipeline.py), `serve` and `monitor` execute inside `dsl.If(evaluate_task.outputs["is_blessed"] == True)`. That coupling fits **online** serving—where promoting a new `@champion` immediately updates live `Endpoint` traffic—but breaks **batch** workloads in three ways:
 
 1. **Scoring cannot depend on retraining**: Running `preprocess -> train -> evaluate` on every hourly or daily scoring batch wastes compute and mutates model versions unnecessarily.
 2. **Rejected Challengers would halt production scoring**: Whenever a Challenger fails to beat `@champion` (`is_blessed == False`), a batch step nested inside `dsl.If(is_blessed == True)` is skipped, leaving downstream consumers with no predictions.
@@ -31,8 +31,8 @@ In [`e2e_ct_pipeline/pipeline.py`](./templates/pipelines/e2e_ct_pipeline/pipelin
 | Dimension | Online Endpoint (`e2e_ct_pipeline`) | Managed Batch Job (`ct_training_pipeline` + `batch_inference_pipeline`) |
 | :--- | :--- | :--- |
 | **KFP Pipelines per Model** | 1 (`<model>_e2e`) | 2 (`<model>_training` + `<model>_batch_inference`), scaffolded together |
-| **Promotion Slot** | `serve`: [`vertex_online_endpoint`](./templates/serving/vertex_online_endpoint/component.py) (Registry + 24/7 `Endpoint`) | `register`: [`vertex_model_registry`](./templates/registration/vertex_model_registry/component.py) (Registry `@champion` + `ModelEvaluation` + `model_card.json`, **0 Endpoints**) |
-| **Inference Execution** | Synchronous HTTP `/predict` on live `Endpoint` | `batch_predict`: [`vertex_batch_prediction`](./templates/serving/vertex_batch_prediction/component.py) (`Model.batch_predict` against `@champion`) |
+| **Promotion Slot** | `serve`: [`vertex_online_endpoint`](../../templates/serving/vertex_online_endpoint/component.py) (Registry + 24/7 `Endpoint`) | `register`: [`vertex_model_registry`](../../templates/registration/vertex_model_registry/component.py) (Registry `@champion` + `ModelEvaluation` + `model_card.json`, **0 Endpoints**) |
+| **Inference Execution** | Synchronous HTTP `/predict` on live `Endpoint` | `batch_predict`: [`vertex_batch_prediction`](../../templates/serving/vertex_batch_prediction/component.py) (`Model.batch_predict` against `@champion`) |
 | **Idle Compute Cost** | ~$70–$95/month per `n1-standard-2` replica | **$0/month idle**; bills only ~8–12 min of worker VM uptime per batch (~$0.02/dev run) |
 | **Practical Latency Floor** | Milliseconds (real-time) | **~Hourly+ (`0 * * * *`)** due to ~5–12 min KFP + worker VM cold start |
 | **Drift Monitoring Target** | `vertexEndpointLogs` rolling `24h` window | Inline on-demand `ModelMonitor` query scoped to latest `batch_window_id` slice |
@@ -71,7 +71,7 @@ flowchart TB
    - Vertex AI caps each localhost HTTP `POST /predict` request sent to custom containers at **1.5 MB**.
    - At `batch_size: 1000`, a 1,000,000-row BigQuery table is split into `1,000` internal HTTP requests (~300–500 KB each for narrow tabular schemas—well below 1.5 MB and below `PredictRequest`'s `max_length=5000`). If a model has hundreds of wide features, lower `batch_size` (e.g., `200`) in `config.yml` without rebuilding images.
 2. **Use `starting_replica_count` for horizontal scale (custom containers do not autoscale)**:
-   - Vertex AI `BatchPredictionJob` partitions BigQuery input data **up-front at job startup** and **ignores `max_replica_count`** on custom containers. Set `starting_replica_count: 4` (under `environments.prod.batch_prediction`) to split 1,000,000 rows across 4 parallel VMs (`250` mini-batches per VM), while [`serving/Dockerfile`](./templates/images/serving/Dockerfile) runs `--workers ${WEB_CONCURRENCY:-2}` so concurrent mini-batches saturate multiple vCPUs instead of serializing on a single Python GIL.
+   - Vertex AI `BatchPredictionJob` partitions BigQuery input data **up-front at job startup** and **ignores `max_replica_count`** on custom containers. Set `starting_replica_count: 4` (under `environments.prod.batch_prediction`) to split 1,000,000 rows across 4 parallel VMs (`250` mini-batches per VM), while [`serving/Dockerfile`](../../templates/images/serving/Dockerfile) runs `--workers ${WEB_CONCURRENCY:-2}` so concurrent mini-batches saturate multiple vCPUs instead of serializing on a single Python GIL.
 3. **Partition-pruned `batch_window_id` consolidation (no full-table `MERGE`)**:
    - Vertex AI writes raw batch output to a new `predictions_<timestamp>` table per run. Instead of leaving table clutter or running a full-table `MERGE` against tens of millions of historical rows, `vertex_batch_prediction` executes a parameterized BigQuery transaction (`DELETE` + `INSERT` filtered by `DATE(prediction_timestamp)` and `batch_window_id`) into the canonical table and drops `predictions_<timestamp>`. Retrying the same `batch_window_id` is idempotent and scans only one date partition.
    - Inline `vertex_drift_monitor` then queries **only** `WHERE DATE(prediction_timestamp) = '<date>' AND batch_window_id = '<id>'`, preventing historical baseline predictions from diluting recent feature drift.
@@ -79,7 +79,7 @@ flowchart TB
 ### How to Decide Batch Frequency (and Scheduling with Vertex AI Pipelines)
 
 - **Minimum practical cadence (~hourly `0 * * * *` or slower)**: KFP pod boot plus `BatchPredictionJob` VM startup takes ~5–12 minutes before scoring begins. Sub-15-minute latency SLAs belong on `vertex_online_endpoint`; hourly, every-6-hours, nightly, or weekly workloads belong on `batch_inference_pipeline`.
-- **Rule of thumb**: Set `schedules.<model>_batch_inference` in `config.yml` to `max(upstream BigQuery table/view refresh interval, business consumption SLA)`. [`execute_pipeline.py`](./src/mdk/pipeline_tools/execute_pipeline.py) syncs native Vertex AI `PipelineJobSchedule` resources (`max_concurrent_run_count=1`) per pipeline key—and deletes stale schedules automatically if a schedule is set back to `null`.
+- **Rule of thumb**: Set `schedules.<model>_batch_inference` in `config.yml` to `max(upstream BigQuery table/view refresh interval, business consumption SLA)`. [`execute_pipeline.py`](../../src/mdk/pipeline_tools/execute_pipeline.py) syncs native Vertex AI `PipelineJobSchedule` resources (`max_concurrent_run_count=1`) per pipeline key—and deletes stale schedules automatically if a schedule is set back to `null`.
 
 ---
 
