@@ -1,0 +1,132 @@
+"""Composable `register` slot module: promotes blessed Challenger as `@champion` without an online Endpoint."""
+
+import json
+import logging
+
+from kfp import dsl
+from kfp.dsl import Artifact, Input, Metrics, Model, Output
+
+import mdk.model.registry
+import mdk.util.framework
+from mdk.model.registry.models import RegistryAppConfig
+
+logger = logging.getLogger(__name__)
+
+
+@dsl.component(
+    target_image=mdk.util.framework.getTargetImage(__file__, "register")
+)
+def register(
+    gcp_config_filename: str,
+    pipeline_config_filename: str,
+    general_config_filename: str,
+    pipeline_job_name: str,
+    trained_model: Input[Model],
+    scalar_metrics: Input[Metrics],
+    registered_model: Output[Artifact],
+):
+    """Uploads the blessed Challenger to Vertex AI Model Registry (`champion` alias) with governance artifacts."""
+    _ = pipeline_config_filename
+    reg_cfg = RegistryAppConfig.from_yaml_files(
+        gcp_config_path=gcp_config_filename,
+        general_config_path=general_config_filename,
+    )
+
+    serving_image = (
+        reg_cfg.metadata.vertex_mr.serving_container_image_uri
+        or "tabular-serving:latest"
+    )
+    if "/" not in serving_image:
+        ar_repo = reg_cfg.gcp.artifact_registry_repo.rstrip("/")
+        reg_cfg.metadata.vertex_mr.serving_container_image_uri = (
+            f"{ar_repo}/{serving_image}"
+        )
+
+    if not reg_cfg.metadata.vertex_mr.model_version_aliases:
+        reg_cfg.metadata.vertex_mr.model_version_aliases = ["champion"]
+
+    metrics_summary = dict(scalar_metrics.metadata or {})
+    model_resource_name = mdk.model.registry.upload_model(
+        config=reg_cfg,
+        artifact_folder_uri=trained_model.uri,
+        performance_metrics_summary=metrics_summary,
+        vertex_ai_pipeline_job_run_id=pipeline_job_name,
+    )
+    registered_model.uri = model_resource_name
+    registered_model.metadata["model_resource_name"] = model_resource_name
+    registered_model.metadata["serving_mode"] = "batch"
+
+    feature_lineage = {
+        k: metrics_summary[k]
+        for k in (
+            "feature_group_id",
+            "source_bq_uri",
+            "feature_contract_sha256",
+            "point_in_time_correct",
+            "dataplex_lineage_enabled",
+        )
+        if k in metrics_summary
+    }
+    numeric_metrics = {
+        k: float(v)
+        for k, v in metrics_summary.items()
+        if isinstance(v, (int, float)) and not isinstance(v, bool)
+    }
+    confidence_metrics = None
+    raw_conf_json = metrics_summary.get("confidence_metrics_json")
+    if isinstance(raw_conf_json, str) and raw_conf_json:
+        try:
+            confidence_metrics = json.loads(raw_conf_json)
+        except ValueError:
+            confidence_metrics = None
+
+    confusion_matrix_payload = None
+    raw_cm_json = metrics_summary.get("confusion_matrix_json")
+    if isinstance(raw_cm_json, str) and raw_cm_json:
+        try:
+            confusion_matrix_payload = json.loads(raw_cm_json)
+        except ValueError:
+            confusion_matrix_payload = None
+
+    try:
+        eval_res_name = mdk.model.registry.import_model_evaluation_to_vertex(
+            model_resource_name=model_resource_name,
+            project_id=reg_cfg.gcp.project_id,
+            region=reg_cfg.gcp.region,
+            metrics=numeric_metrics,
+            pipeline_job_id=pipeline_job_name,
+            feature_lineage=feature_lineage,
+            confidence_metrics=confidence_metrics,
+            confusion_matrix=confusion_matrix_payload,
+        )
+        if eval_res_name:
+            registered_model.metadata["model_evaluation_resource_name"] = eval_res_name
+    except Exception as eval_err:
+        logger.warning(
+            "Best-effort ModelEvaluation import skipped: %s", eval_err, exc_info=True
+        )
+
+    try:
+        card_uri = mdk.model.registry.upload_model_card(
+            artifact_folder_uri=trained_model.uri,
+            model_name=reg_cfg.metadata.vertex_mr.model_name,
+            model_resource_name=model_resource_name,
+            aliases=list(
+                reg_cfg.metadata.vertex_mr.model_version_aliases or ["champion"]
+            ),
+            metrics=numeric_metrics,
+            feature_lineage=feature_lineage,
+            pipeline_job_id=pipeline_job_name,
+            git_commit=reg_cfg.metadata.expanded_mr.git_commit_hash,
+            git_branch=reg_cfg.metadata.expanded_mr.git_branch,
+        )
+        registered_model.metadata["model_card_uri"] = card_uri
+    except Exception as card_err:
+        logger.warning(
+            "Best-effort Model Card upload skipped: %s", card_err, exc_info=True
+        )
+
+    logger.info(
+        "Registered new Champion (%s) in Vertex AI Model Registry without online Endpoint.",
+        model_resource_name,
+    )

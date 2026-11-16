@@ -471,3 +471,132 @@ def test_champion_challenger_blessing_gate_cold_start_promotion_and_regression(t
     assert knn_estimator.weights == "distance"
 
 
+class _PredictOnlyModel:
+    """Minimal module-level estimator without `feature_names_in_` or `predict_proba`."""
+
+    def predict(self, df: pd.DataFrame) -> np.ndarray:
+        return df["feat_num_a"].to_numpy(dtype=float)
+
+
+def test_serving_container_supports_5000_instances_and_dynamic_key_projection(tmp_path, monkeypatch):
+    """Verifies max_length=5000, dynamic model.feature_names_in_ projection for arbitrary keys, 422 on missing features, and WEB_CONCURRENCY."""
+    from sklearn.compose import ColumnTransformer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+    train_df = pd.DataFrame(
+        {
+            "feat_num_a": [1.0, 2.0, -1.5, -2.0, 0.5, -0.5],
+            "feat_cat_b": ["A", "B", "A", "B", "A", "B"],
+        }
+    )
+    y = np.array([1, 1, 0, 0, 1, 0])
+    clf = Pipeline(
+        steps=[
+            (
+                "prep",
+                ColumnTransformer(
+                    transformers=[
+                        ("num", StandardScaler(), ["feat_num_a"]),
+                        ("cat", OneHotEncoder(handle_unknown="ignore"), ["feat_cat_b"]),
+                    ]
+                ),
+            ),
+            ("est", LogisticRegression()),
+        ]
+    )
+    clf.fit(train_df, y)
+
+    model_dir = tmp_path / "domain_agnostic_model"
+    model_dir.mkdir()
+    joblib.dump(clf, model_dir / "model.joblib")
+    monkeypatch.setenv("LOCAL_MODEL_PATH", str(model_dir))
+
+    from templates.images.serving.app.main import create_app
+
+    with TestClient(create_app()) as client:
+        # 1. 1,500 instances (>1000 old cap, <=5000 new cap) with arbitrary domain primary keys & timestamps
+        batch_rows = [
+            {
+                "customer_uuid": f"CUST-{i:06d}",
+                "composite_tenant_key": "TENANT-EAST",
+                "event_timestamp": "2026-11-12T22:00:00Z",
+                "feat_num_a": 1.25 if i % 2 == 0 else -0.75,
+                "feat_cat_b": "A" if i % 2 == 0 else "B",
+            }
+            for i in range(1500)
+        ]
+        ok_resp = client.post("/predict", json={"instances": batch_rows})
+        assert ok_resp.status_code == 200
+        preds = ok_resp.json()["predictions"]
+        assert len(preds) == 1500
+
+        # 2. >5,000 instances rejected with 422
+        too_many_resp = client.post(
+            "/predict",
+            json={"instances": [{"feat_num_a": 0.1, "feat_cat_b": "A"}] * 5001},
+        )
+        assert too_many_resp.status_code == 422
+
+        # 3. Missing required model feature rejected with 422 naming the missing feature
+        missing_feat_resp = client.post(
+            "/predict",
+            json={"instances": [{"customer_uuid": "CUST-1", "feat_cat_b": "A"}]},
+        )
+        assert missing_feat_resp.status_code == 422
+        assert "feat_num_a" in missing_feat_resp.text
+
+    # 4. Verify feature_columns.json fallback + non-proba .predict() path + non-finite float rejection + 503 unloaded
+    fallback_dir = tmp_path / "fallback_model"
+    fallback_dir.mkdir()
+    joblib.dump(_PredictOnlyModel(), fallback_dir / "model.joblib")
+    (fallback_dir / "feature_columns.json").write_text(
+        json.dumps(["feat_num_a"]), encoding="utf-8"
+    )
+    monkeypatch.setenv("LOCAL_MODEL_PATH", str(fallback_dir))
+    with TestClient(create_app()) as fb_client:
+        fb_resp = fb_client.post(
+            "/predict",
+            json={"instances": [{"arbitrary_pk": 999, "feat_num_a": 0.8}]},
+        )
+        assert fb_resp.status_code == 200
+        assert fb_resp.json()["predictions"] == [0.8]
+
+    # Direct Pydantic validator guard against non-finite float values
+    import pytest as _pytest
+
+    from templates.images.serving.app.main import PredictRequest, _download_model_from_gcs
+
+    with _pytest.raises(ValueError, match="Non-finite float"):
+        PredictRequest(instances=[{"feat_num_a": float("nan")}])
+
+    # Unloaded model returns 503 on both /health and /predict
+    monkeypatch.delenv("LOCAL_MODEL_PATH", raising=False)
+    monkeypatch.delenv("AIP_STORAGE_URI", raising=False)
+    with TestClient(create_app()) as empty_client:
+        assert empty_client.get("/health").status_code == 503
+        assert (
+            empty_client.post("/predict", json={"instances": [{"feat_num_a": 1.0}]}).status_code
+            == 503
+        )
+
+    # Local file & directory fallbacks + FileNotFoundError in _download_model_from_gcs
+    assert _download_model_from_gcs(str(fallback_dir), tmp_path / "dl") == (
+        fallback_dir / "model.joblib"
+    )
+    assert _download_model_from_gcs(str(fallback_dir / "model.joblib"), tmp_path / "dl2") == (
+        fallback_dir / "model.joblib"
+    )
+    with _pytest.raises(FileNotFoundError):
+        _download_model_from_gcs(str(tmp_path / "nonexistent_dir"), tmp_path / "dl3")
+
+    # 5. Verify Dockerfile enables multi-worker uvicorn via WEB_CONCURRENCY
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    dockerfile_text = (repo_root / "templates" / "images" / "serving" / "Dockerfile").read_text(
+        encoding="utf-8"
+    )
+    assert "--workers ${WEB_CONCURRENCY:-2}" in dockerfile_text
+
+
+

@@ -1,0 +1,67 @@
+# Dual-pipeline scaffold for batch models (`ct_training_pipeline` + `batch_inference_pipeline`).
+# Copied by `mdk init <model_name> --pipeline batch_inference_pipeline`, wiring both decoupled
+# training/registration and scheduled/on-demand batch scoring + inline drift monitoring.
+lite: true
+
+images:
+  standard:
+    artifact: standard:latest
+    build_config_dir: templates/images/standard
+    component_image: true
+  serving:
+    artifact: tabular-serving:latest
+    build_config_dir: templates/images/serving
+
+pipelines:
+  ${model_name}_training:
+    description: Decoupled training, Champion/Challenger gate & endpoint-free @champion registration for ${model_name}
+    function: pipeline
+    module_path: templates/pipelines/ct_training_pipeline/pipeline.py
+
+  ${model_name}_batch_inference:
+    description: Managed Vertex AI BatchPredictionJob, partitioned BigQuery consolidation & inline drift monitoring for ${model_name}
+    function: pipeline
+    module_path: templates/pipelines/batch_inference_pipeline/pipeline.py
+
+components:
+  preprocess:
+    function: preprocess
+    module_path: templates/preprocessing/bq_tabular/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 8G
+
+  train:
+    function: train
+    module_path: templates/training/xgboost_sklearn/component.py
+    image_artifact: standard:latest
+    cpu: "4"
+    mem: 16G
+
+  evaluate:
+    function: evaluate
+    module_path: templates/evaluation/champion_challenger/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 8G
+
+  register:
+    function: register
+    module_path: templates/registration/vertex_model_registry/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 4G
+
+  batch_predict:
+    function: batch_predict
+    module_path: templates/serving/vertex_batch_prediction/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 4G
+
+  monitor:
+    function: monitor
+    module_path: templates/monitoring/vertex_drift_monitor/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 4G

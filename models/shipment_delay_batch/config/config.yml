@@ -1,0 +1,130 @@
+environments:
+  prod:
+    schedules:
+      shipment_delay_batch_training: "0 2 * * 0"   # Weekly scheduled retraining
+      shipment_delay_batch_inference: "0 * * * *"  # Hourly batch scoring & drift check
+    batch_prediction:
+      machine_type: n1-standard-4
+      starting_replica_count: 4                    # Horizontal scale for ~1,000,000+ rows
+
+general:
+  model_name: shipment-delay-batch-predictor
+  model_inference_reference: champion
+
+preprocessing:
+  source_bq_table: "{project_id}.{bq_dataset_id}.shipment_delays_train"
+  baseline_bq_table: "{project_id}.{bq_dataset_id}.shipment_delays_baseline"
+  timestamp_column: dispatch_timestamp
+  id_columns:
+    - shipment_id
+  target_column: is_delayed
+  numeric_features:
+    - distance_miles
+    - package_weight_lbs
+    - weather_severity_index
+    - hub_utilization_pct
+  categorical_features:
+    - carrier_tier
+    - origin_region
+    - destination_region
+  train_split: 0.70
+  val_split: 0.15
+  test_split: 0.15
+  rolling_window_rows: 1200
+
+feature_store:
+  enabled: false
+  feature_group_id: shipment_delay_batch_fg
+  source_bq_table: "{project_id}.{bq_dataset_id}.shipment_delays_train"
+  entity_id_columns:
+    - shipment_id
+  feature_timestamp_column: dispatch_timestamp
+  point_in_time_join: true
+  register_feature_group_on_run: false
+  enable_online_store: false
+  online_store_name: shipment_delay_batch_online
+  feature_view_id: shipment_delay_batch_view
+
+training:
+  model_filename: model.joblib
+  hyperparameters:
+    n_estimators: 150
+    max_depth: 5
+    learning_rate: 0.08
+    subsample: 0.85
+    colsample_bytree: 0.85
+    random_state: 42
+
+# Native Vertex AI PipelineJobSchedule cron expressions (`max_concurrent_run_count: 1`).
+# Left null in dev for $0 idle cost; enabled under `environments.prod.schedules` above.
+schedules:
+  shipment_delay_batch_training: null
+  shipment_delay_batch_inference: null
+
+evaluation:
+  primary_metric: roc_auc
+  higher_is_better: true
+  min_threshold: 0.72
+  min_improvement_delta: 0.002
+
+model_registry:
+  serving_container_image_uri: tabular-serving:latest
+  serving_container_ports:
+    - 8080
+  model_version_aliases:
+    - champion
+  model_version_description: "Logistics Shipment Delay Batch XGBoost + Scikit-Learn Pipeline"
+  model_labels:
+    domain: logistics
+    serving_mode: batch
+    framework: xgboost-sklearn
+
+batch_prediction:
+  input_uri: "bq://{project_id}.{bq_dataset_id}.shipment_delays_unlabeled"
+  output_uri: "bq://{project_id}.{bq_dataset_id}.shipment_delay_batch_predictions"
+  instances_format: bigquery
+  predictions_format: bigquery
+  machine_type: n1-standard-2
+  starting_replica_count: 1
+  batch_size: 1000
+  excluded_fields: []
+  clustering_columns:
+    - shipment_id
+  max_error_rate: 0.0
+  run_monitoring: true
+
+model_monitoring:
+  baseline_dataset_uri: "bq://{project_id}.{bq_dataset_id}.shipment_delays_baseline"
+  model_monitor_display_name: shipment-delay-batch-monitor
+  model_monitor_job_display_name: shipment-delay-batch-drift-job
+  use_prediction_output_drift: false
+  feature_fields_schema_map:
+    distance_miles: float
+    package_weight_lbs: float
+    weather_severity_index: float
+    hub_utilization_pct: float
+    carrier_tier: categorical
+    origin_region: categorical
+    destination_region: categorical
+  feature_drift:
+    numeric_metric_type: jensen_shannon_divergence
+    categorical_metric_type: l_infinity
+    default_numeric_alert_threshold: 0.15
+    default_categorical_alert_threshold: 0.15
+    feature_alert_thresholds:
+      weather_severity_index: 0.12
+      hub_utilization_pct: 0.12
+  retraining:
+    set_up_retraining: true
+    training_pipeline_name: shipment_delay_batch_training
+    inference_pipeline_name: shipment_delay_batch_inference
+
+additional_pipeline_labels:
+  shipment_delay_batch_training:
+    domain: logistics
+    lifecycle: train
+    ct_enabled: "true"
+  shipment_delay_batch_inference:
+    domain: logistics
+    lifecycle: batch-inference
+    ct_enabled: "true"

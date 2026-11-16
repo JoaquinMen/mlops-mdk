@@ -207,8 +207,8 @@ def _rebase_name(value: str, *, from_model: str, model_name: str, default_sep: s
 
 
 def _rename_key_sub(old_key: str, new_key: str) -> tuple[str, str]:
-    """Line-anchored substitution renaming a mapping key (e.g. `  nightly_retrain:`)."""
-    return rf"^([ \t]*){re.escape(old_key)}:([ \t]*)$", rf"\g<1>{new_key}:\g<2>"
+    """Line-anchored substitution renaming a mapping key (e.g. `  nightly_retrain:` or `  job: "0 * * * *"`)."""
+    return rf"^([ \t]*){re.escape(old_key)}:([ \t]*(?:.*)?)$", rf"\g<1>{new_key}:\g<2>"
 
 
 def _replace_value_sub(field: str, old_value: str, new_value: str) -> tuple[str, str]:
@@ -329,6 +329,55 @@ def _clone_from_existing_model(
                 for key in labels
                 if isinstance(key, str) and key in key_map and key_map[key] != key
             )
+
+        schedules = gen_cfg.get("schedules")
+        if isinstance(schedules, dict):
+            gen_cfg["schedules"] = {
+                key_map.get(key, key): value for key, value in schedules.items()
+            }
+            gen_subs.extend(
+                _rename_key_sub(key, key_map[key])
+                for key in schedules
+                if isinstance(key, str) and key in key_map and key_map[key] != key
+            )
+            renamed.extend(
+                ("Pipeline schedule key", key, key_map[key])
+                for key in schedules
+                if isinstance(key, str) and key in key_map and key_map[key] != key
+            )
+
+        envs_node = gen_cfg.get("environments")
+        if isinstance(envs_node, dict):
+            for env_cfg in envs_node.values():
+                if not isinstance(env_cfg, dict):
+                    continue
+                env_sched = env_cfg.get("schedules")
+                if isinstance(env_sched, dict):
+                    env_cfg["schedules"] = {
+                        key_map.get(key, key): value
+                        for key, value in env_sched.items()
+                    }
+                    gen_subs.extend(
+                        _rename_key_sub(key, key_map[key])
+                        for key in env_sched
+                        if isinstance(key, str) and key in key_map and key_map[key] != key
+                    )
+
+        batch_section = _get_section(gen_cfg, "batch_prediction")
+        old_out_uri = batch_section.get("output_uri") if batch_section is not None else None
+        if (
+            batch_section is not None
+            and isinstance(old_out_uri, str)
+            and old_out_uri.startswith("bq://")
+            and "." in old_out_uri
+        ):
+            prefix, old_table = old_out_uri.rsplit(".", maxsplit=1)
+            new_table = rebase(old_table, "_")
+            if new_table != old_table:
+                new_out_uri = f"{prefix}.{new_table}"
+                batch_section["output_uri"] = new_out_uri
+                gen_subs.append(_replace_value_sub("output_uri", old_out_uri, new_out_uri))
+                renamed.append(("Batch Output Table", old_out_uri, new_out_uri))
 
         (model_dir / "config" / "config.yml").write_text(
             _patch_yaml_text(gen_text, gen_subs, gen_cfg), encoding="utf-8"

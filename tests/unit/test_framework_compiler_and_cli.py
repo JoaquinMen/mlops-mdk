@@ -1083,3 +1083,251 @@ def test_infra_model_is_never_defaulted_to_a_demo_name(tmp_path, monkeypatch):
     (second / "pipeline_config.yml").write_text("lite: true\n")
     with pytest.raises(ValueError, match="--model"):
         resolve_infra_model(None)
+
+
+def test_multi_pipeline_schedules_sibling_spec_upload_and_init_from_batch_cloning(tmp_path, monkeypatch):
+    """Verifies schedules.<pipeline> resolution, null schedule cleanup, sibling spec uploads, and --from batch cloning."""
+    monkeypatch.chdir(tmp_path)
+    demo_dir = _write_minimal_fixture_repo(tmp_path)
+
+    # Add register and batch_predict minimal slots + dual pipeline definitions in fixture repo
+    reg_dir = tmp_path / "templates" / "registration" / "vertex_model_registry"
+    reg_dir.mkdir(parents=True)
+    (reg_dir / "component.py").write_text(
+        """
+from kfp import dsl
+from kfp.dsl import Artifact, Input, Metrics, Model, Output
+import mdk.util.framework
+
+@dsl.component(target_image=mdk.util.framework.getTargetImage(__file__, "register"))
+def register(
+    gcp_config_filename: str,
+    pipeline_config_filename: str,
+    general_config_filename: str,
+    pipeline_job_name: str,
+    trained_model: Input[Model],
+    scalar_metrics: Input[Metrics],
+    registered_model: Output[Artifact],
+):
+    pass
+""".strip()
+        + "\n"
+    )
+    bp_dir = tmp_path / "templates" / "serving" / "vertex_batch_prediction"
+    bp_dir.mkdir(parents=True)
+    (bp_dir / "component.py").write_text(
+        """
+from kfp import dsl
+from kfp.dsl import Artifact, Output, OutputPath
+import mdk.util.framework
+
+@dsl.component(target_image=mdk.util.framework.getTargetImage(__file__, "batch_predict"))
+def batch_predict(
+    gcp_config_filename: str,
+    pipeline_config_filename: str,
+    general_config_filename: str,
+    pipeline_job_name: str,
+    batch_job_artifact: Output[Artifact],
+    serving_target: Output[Artifact],
+    run_monitoring: OutputPath(bool),
+):
+    with open(run_monitoring, "w") as f:
+        f.write("true")
+""".strip()
+        + "\n"
+    )
+    train_pipe_dir = tmp_path / "templates" / "pipelines" / "ct_training_pipeline"
+    train_pipe_dir.mkdir(parents=True)
+    (train_pipe_dir / "pipeline.py").write_text(
+        """
+import os, pathlib
+from kfp import dsl
+import mdk.util.framework
+
+SLOT_CONTRACTS = {
+    "preprocess": {"gcp_config_filename", "pipeline_config_filename", "general_config_filename", "train_dataset", "val_dataset", "test_dataset", "baseline_dataset_uri"},
+    "train": {"gcp_config_filename", "pipeline_config_filename", "general_config_filename", "train_dataset", "val_dataset", "trained_model", "train_metrics"},
+    "evaluate": {"gcp_config_filename", "pipeline_config_filename", "general_config_filename", "trained_model", "test_dataset", "scalar_metrics", "classification_metrics", "is_blessed"},
+    "register": {"gcp_config_filename", "pipeline_config_filename", "general_config_filename", "pipeline_job_name", "trained_model", "scalar_metrics", "registered_model"},
+}
+
+@dsl.pipeline(name="test-ct-train")
+def pipeline(environment: str = "dev"):
+    paths = mdk.util.framework.ModelPaths(model_dir=pathlib.Path(os.environ["MDK_ACTIVE_MODEL_DIR"]))
+    pipe_cfg = paths.get_pipeline_config()
+    p = mdk.util.framework.loadComponentSpec(pipe_cfg, "preprocess")(gcp_config_filename=paths.get_gcp_config(environment), pipeline_config_filename=pipe_cfg, general_config_filename=paths.get_general_config())
+    t = mdk.util.framework.loadComponentSpec(pipe_cfg, "train")(gcp_config_filename=paths.get_gcp_config(environment), pipeline_config_filename=pipe_cfg, general_config_filename=paths.get_general_config(), train_dataset=p.outputs["train_dataset"], val_dataset=p.outputs["val_dataset"])
+    e = mdk.util.framework.loadComponentSpec(pipe_cfg, "evaluate")(gcp_config_filename=paths.get_gcp_config(environment), pipeline_config_filename=pipe_cfg, general_config_filename=paths.get_general_config(), trained_model=t.outputs["trained_model"], test_dataset=p.outputs["test_dataset"])
+    with dsl.If(e.outputs["is_blessed"] == True):
+        mdk.util.framework.loadComponentSpec(pipe_cfg, "register")(gcp_config_filename=paths.get_gcp_config(environment), pipeline_config_filename=pipe_cfg, general_config_filename=paths.get_general_config(), pipeline_job_name=dsl.PIPELINE_JOB_NAME_PLACEHOLDER, trained_model=t.outputs["trained_model"], scalar_metrics=e.outputs["scalar_metrics"])
+""".strip()
+        + "\n"
+    )
+    batch_pipe_dir = tmp_path / "templates" / "pipelines" / "batch_inference_pipeline"
+    batch_pipe_dir.mkdir(parents=True)
+    (batch_pipe_dir / "pipeline.py").write_text(
+        """
+import os, pathlib
+from kfp import dsl
+import mdk.util.framework
+
+SLOT_CONTRACTS = {
+    "batch_predict": {"gcp_config_filename", "pipeline_config_filename", "general_config_filename", "pipeline_job_name", "batch_job_artifact", "serving_target", "run_monitoring"},
+    "monitor": {"gcp_config_filename", "pipeline_config_filename", "general_config_filename", "serving_target", "baseline_dataset_uri", "monitoring_job", "monitoring_schedule"},
+}
+
+@dsl.pipeline(name="test-batch-infer")
+def pipeline(environment: str = "dev"):
+    paths = mdk.util.framework.ModelPaths(model_dir=pathlib.Path(os.environ["MDK_ACTIVE_MODEL_DIR"]))
+    pipe_cfg = paths.get_pipeline_config()
+    bp = mdk.util.framework.loadComponentSpec(pipe_cfg, "batch_predict")(gcp_config_filename=paths.get_gcp_config(environment), pipeline_config_filename=pipe_cfg, general_config_filename=paths.get_general_config(), pipeline_job_name=dsl.PIPELINE_JOB_NAME_PLACEHOLDER)
+    with dsl.If(bp.outputs["run_monitoring"] == True):
+        mdk.util.framework.loadComponentSpec(pipe_cfg, "monitor")(gcp_config_filename=paths.get_gcp_config(environment), pipeline_config_filename=pipe_cfg, general_config_filename=paths.get_general_config(), serving_target=bp.outputs["serving_target"], baseline_dataset_uri="")
+""".strip()
+        + "\n"
+    )
+
+    # Create a dual-pipeline batch source model 'churn'
+    churn_dir = tmp_path / "models" / "churn"
+    (churn_dir / "config").mkdir(parents=True)
+    (churn_dir / "state").mkdir(parents=True)
+    shutil.copy(demo_dir / "state" / "dev.yml", churn_dir / "state" / "dev.yml")
+
+    base_pipe = yaml.safe_load((demo_dir / "config" / "pipeline_config.yml").read_text())
+    del base_pipe["components"]["serve"]
+    base_pipe["components"]["register"] = {
+        "function": "register",
+        "module_path": "templates/registration/vertex_model_registry/component.py",
+        "image_artifact": "standard:latest",
+    }
+    base_pipe["components"]["batch_predict"] = {
+        "function": "batch_predict",
+        "module_path": "templates/serving/vertex_batch_prediction/component.py",
+        "image_artifact": "standard:latest",
+    }
+    base_pipe["pipelines"] = {
+        "churn_training": {
+            "function": "pipeline",
+            "module_path": "templates/pipelines/ct_training_pipeline/pipeline.py",
+        },
+        "churn_inference": {
+            "function": "pipeline",
+            "module_path": "templates/pipelines/batch_inference_pipeline/pipeline.py",
+        },
+    }
+    (churn_dir / "config" / "pipeline_config.yml").write_text(yaml.safe_dump(base_pipe))
+    (churn_dir / "config" / "config.yml").write_text(
+        yaml.safe_dump(
+            {
+                "environments": {
+                    "prod": {
+                        "schedules": {
+                            "churn_training": "0 2 * * 0",
+                            "churn_inference": "0 * * * *",
+                        }
+                    }
+                },
+                "general": {"model_name": "churn-predictor", "model_inference_reference": "champion"},
+                "training": {"cron_schedule": "0 4 * * 1"},
+                "schedules": {
+                    "churn_training": None,
+                    "churn_inference": "0 */4 * * *",
+                },
+                "batch_prediction": {
+                    "input_uri": "bq://{project_id}.{bq_dataset_id}.churn_unlabeled",
+                    "output_uri": "bq://{project_id}.{bq_dataset_id}.churn_predictions",
+                },
+                "model_monitoring": {
+                    "model_monitor_display_name": "churn-monitor",
+                    "retraining": {
+                        "set_up_retraining": True,
+                        "training_pipeline_name": "churn_training",
+                        "inference_pipeline_name": "churn_inference",
+                    },
+                },
+                "additional_pipeline_labels": {
+                    "churn_training": {"role": "train"},
+                    "churn_inference": {"role": "batch"},
+                },
+            }
+        )
+    )
+
+    # 1. Verify `mdk init churn_v2 --from churn` re-keys schedules (top + environments) and output_uri table
+    from mdk.cli.main import main
+    from mdk.cli.run import run as cli_run
+    from mdk.pipeline_tools.execute_pipeline import submit_model_pipeline
+    from mdk.util.framework import ModelPaths
+
+    assert main(["mdk", "init", "churn_v2", "--from", "churn"]) == 0
+    cloned_cfg = yaml.safe_load((tmp_path / "models" / "churn_v2" / "config" / "config.yml").read_text())
+    assert cloned_cfg["schedules"] == {
+        "churn_v2_training": None,
+        "churn_v2_inference": "0 */4 * * *",
+    }
+    assert cloned_cfg["environments"]["prod"]["schedules"] == {
+        "churn_v2_training": "0 2 * * 0",
+        "churn_v2_inference": "0 * * * *",
+    }
+    assert cloned_cfg["batch_prediction"]["output_uri"] == (
+        "bq://{project_id}.{bq_dataset_id}.churn_v2_predictions"
+    )
+
+    # 2. Verify `mdk run churn_inference --skip-image-build` compiles BOTH sibling pipelines & uploads BOTH specs,
+    #    and syncs ONLY churn_inference's schedule ('0 */4 * * *'), while running churn_training deletes stale schedule!
+    uploaded_uris: list[str] = []
+    fake_job = MagicMock()
+    fake_job.resource_name = "projects/p/locations/us-central1/pipelineJobs/j1"
+    stale_sched = MagicMock()
+    stale_sched.resource_name = "projects/p/locations/us-central1/schedules/s-old"
+
+    with (
+        patch(
+            "mdk.pipeline_tools.build_images.resolve_existing_model_images",
+            return_value=["us-central1-docker.pkg.dev/fedex-mlops/ml-pipelines-repo/standard@sha256:111"],
+        ),
+        patch("mdk.util.storage.upload", side_effect=lambda src, dst: uploaded_uris.append(dst)),
+        patch("google.cloud.aiplatform.init"),
+        patch("google.cloud.aiplatform.Experiment.get_or_create", return_value=MagicMock()),
+        patch("google.cloud.aiplatform.PipelineJob", return_value=fake_job),
+        patch("google.cloud.aiplatform.PipelineJobSchedule.list", return_value=[]),
+    ):
+        cli_run(
+            pipeline_name="churn_inference",
+            environment="dev",
+            local=False,
+            lite=True,
+            skip_image_build=True,
+            wait=False,
+        )
+
+    churn_paths = ModelPaths(churn_dir)
+    assert churn_paths.get_compiled_pipeline_path("churn_inference").is_file()
+    assert churn_paths.get_compiled_pipeline_path("churn_training").is_file()
+    assert any(u.endswith("/pipelines/churn/churn_inference.yml") for u in uploaded_uris)
+    assert any(u.endswith("/pipelines/churn/churn_training.yml") for u in uploaded_uris)
+    fake_job.create_schedule.assert_called_once()
+    assert fake_job.create_schedule.call_args.kwargs["cron"] == "0 */4 * * *"
+    assert fake_job.create_schedule.call_args.kwargs["max_concurrent_run_count"] == 1
+
+    # Submitting churn_training (where schedules.churn_training is explicitly None) deletes any stale schedule
+    fake_job.reset_mock()
+    with (
+        patch("mdk.util.storage.upload"),
+        patch("google.cloud.aiplatform.init"),
+        patch("google.cloud.aiplatform.Experiment.get_or_create", return_value=MagicMock()),
+        patch("google.cloud.aiplatform.PipelineJob", return_value=fake_job),
+        patch("google.cloud.aiplatform.PipelineJobSchedule.list", return_value=[stale_sched]),
+    ):
+        submit_model_pipeline(
+            paths=churn_paths,
+            pipeline_name="churn_training",
+            compiled_spec=churn_paths.get_compiled_pipeline_path("churn_training"),
+            environment="dev",
+            display_name="churn-training-1",
+            labels={},
+            wait=False,
+        )
+    stale_sched.delete.assert_called_once()
+    fake_job.create_schedule.assert_not_called()
+

@@ -158,6 +158,41 @@ def _sync_pipeline_schedule(
     )
 
 
+def _delete_pipeline_schedule_if_exists(schedule_display_name: str) -> None:
+    """Removes any stale PipelineJobSchedule when a pipeline's schedule is explicitly set to null."""
+    existing = google.cloud.aiplatform.PipelineJobSchedule.list(
+        filter=f'display_name="{schedule_display_name}"'
+    )
+    for sched in existing:
+        logger.info(
+            "Deleting disabled PipelineJobSchedule '%s' (%s).",
+            schedule_display_name,
+            sched.resource_name,
+        )
+        sched.delete()
+
+
+def _resolve_pipeline_cron_schedule(
+    general_config: dict,
+    pipeline_cfg: dict,
+    pipeline_name: str,
+) -> tuple[str | None, bool]:
+    """Resolves per-pipeline cron from `schedules.<pipeline_name>`, falling back to `training.cron_schedule` for single-pipeline models."""
+    schedules_map = general_config.get("schedules")
+    if isinstance(schedules_map, dict) and pipeline_name in schedules_map:
+        raw_val = schedules_map[pipeline_name]
+        cleaned = str(raw_val).strip() if raw_val is not None else ""
+        return (cleaned or None), True
+
+    declared_pipelines = pipeline_cfg.get("pipelines") or {}
+    if len(declared_pipelines) <= 1:
+        legacy_cron = general_config.get("training", {}).get("cron_schedule")
+        cleaned_legacy = str(legacy_cron).strip() if legacy_cron is not None else ""
+        return (cleaned_legacy or None), False
+
+    return None, False
+
+
 def submit_model_pipeline(
     paths: mdk.util.framework.ModelPaths,
     pipeline_name: str,
@@ -192,6 +227,19 @@ def submit_model_pipeline(
         gcp_config=gcp_config,
     )
 
+    pipeline_cfg = mdk.config.readYAMLConfig(paths.get_pipeline_config())
+    for sibling_name in pipeline_cfg.get("pipelines") or {}:
+        if sibling_name == pipeline_name:
+            continue
+        sibling_spec = paths.get_compiled_pipeline_path(sibling_name)
+        if sibling_spec.is_file():
+            upload_immutable_pipeline_spec(
+                paths=paths,
+                pipeline_name=sibling_name,
+                compiled_spec=sibling_spec,
+                gcp_config=gcp_config,
+            )
+
     experiment = None
     try:
         experiment = google.cloud.aiplatform.Experiment.get_or_create(
@@ -213,17 +261,23 @@ def submit_model_pipeline(
         labels=labels,
     )
 
-    cron_schedule = general_config.get("training", {}).get("cron_schedule")
+    schedule_display_name = f"{paths.model_dir.name}-{pipeline_name}-{environment}-cron".replace(
+        "_", "-"
+    )
+    cron_schedule, explicitly_configured = _resolve_pipeline_cron_schedule(
+        general_config=general_config,
+        pipeline_cfg=pipeline_cfg,
+        pipeline_name=pipeline_name,
+    )
     if cron_schedule:
-        schedule_display_name = f"{paths.model_dir.name}-{pipeline_name}-{environment}-cron".replace(
-            "_", "-"
-        )
         _sync_pipeline_schedule(
             job=job,
             schedule_display_name=schedule_display_name,
             cron_schedule=cron_schedule,
             service_account=gcp_config.pipeline_service_account,
         )
+    elif explicitly_configured:
+        _delete_pipeline_schedule_if_exists(schedule_display_name)
 
     logger.info("Submitting Vertex AI PipelineJob: %s", display_name)
     job.submit(

@@ -1,0 +1,64 @@
+lite: true
+
+images:
+  standard:
+    artifact: standard:latest
+    build_config_dir: templates/images/standard
+    component_image: true
+  serving:
+    artifact: tabular-serving:latest
+    build_config_dir: templates/images/serving
+
+pipelines:
+  shipment_delay_batch_training:
+    description: Decoupled Logistics Shipment Delay training, Champion/Challenger gate & endpoint-free @champion registration
+    function: pipeline
+    module_path: templates/pipelines/ct_training_pipeline/pipeline.py
+
+  shipment_delay_batch_inference:
+    description: Managed Vertex AI BatchPredictionJob, partitioned BigQuery consolidation & inline windowed drift monitoring
+    function: pipeline
+    module_path: templates/pipelines/batch_inference_pipeline/pipeline.py
+
+components:
+  preprocess:
+    function: preprocess
+    module_path: templates/preprocessing/bq_tabular/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 8G
+
+  train:
+    function: train
+    module_path: templates/training/xgboost_sklearn/component.py
+    image_artifact: standard:latest
+    cpu: "4"
+    mem: 16G
+
+  evaluate:
+    function: evaluate
+    module_path: templates/evaluation/champion_challenger/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 8G
+
+  register:
+    function: register
+    module_path: templates/registration/vertex_model_registry/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 4G
+
+  batch_predict:
+    function: batch_predict
+    module_path: templates/serving/vertex_batch_prediction/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 4G
+
+  monitor:
+    function: monitor
+    module_path: templates/monitoring/vertex_drift_monitor/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 4G

@@ -37,17 +37,36 @@ def monitor(
     general_data = general_cfg["general"]
     monitoring_data = copy.deepcopy(general_cfg["model_monitoring"])
 
-    # Dynamically bind target_endpoint vs target_dataset_uri from upstream `serve` slot output!
+    # Dynamically bind target_endpoint, target_dataset_query, or target_dataset_uri from upstream slot output!
     target_uri = (serving_target.uri or "").strip()
-    if "/endpoints/" in target_uri:
+    window_query = str(
+        (serving_target.metadata or {}).get("target_dataset_query") or ""
+    ).strip()
+    if window_query:
+        monitoring_data["target_dataset_query"] = window_query
+        monitoring_data["target_dataset_uri"] = None
+        monitoring_data["target_endpoint"] = None
+    elif "/endpoints/" in target_uri:
         monitoring_data["target_endpoint"] = target_uri
         monitoring_data["target_dataset_uri"] = None
     elif target_uri.startswith(("bq://", "gs://")):
         monitoring_data["target_dataset_uri"] = target_uri
         monitoring_data["target_endpoint"] = None
 
-    if baseline_dataset_uri:
-        monitoring_data["baseline_dataset_uri"] = baseline_dataset_uri
+    resolved_baseline_uri = (baseline_dataset_uri or "").strip()
+    if not resolved_baseline_uri:
+        cfg_baseline = str(monitoring_data.get("baseline_dataset_uri") or "").strip()
+        if cfg_baseline:
+            bq_ds = getattr(gcp_cfg, "bq_dataset_id", None) or "ml_dataset"
+            resolved_baseline_uri = cfg_baseline.format(
+                project_id=gcp_cfg.project_id,
+                bq_dataset_id=bq_ds,
+            )
+            if not resolved_baseline_uri.startswith(("bq://", "gs://")):
+                resolved_baseline_uri = f"bq://{resolved_baseline_uri}"
+
+    if resolved_baseline_uri:
+        monitoring_data["baseline_dataset_uri"] = resolved_baseline_uri
 
     # Populate gcs_logs_uri default under data_bucket if not explicitly overridden
     if not monitoring_data.get("gcs_logs_uri"):
@@ -81,7 +100,7 @@ def monitor(
 
     provider = VertexAIMonitoringProvider(config=mon_app_cfg)
     result = provider.set_up_monitoring(
-        baseline_dataset_uri=baseline_dataset_uri,
+        baseline_dataset_uri=resolved_baseline_uri,
         notification_channels=channels,
     )
 

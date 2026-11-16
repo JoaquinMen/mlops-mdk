@@ -96,14 +96,34 @@ def seed_data(
         baseline_features_df, baseline_table, job_config=truncate_cfg
     ).result()
 
+    unlabeled_batch_table: str | None = None
+    batch_input_uri = str(raw_cfg.get("batch_prediction", {}).get("input_uri") or "").strip()
+    if batch_input_uri.startswith("bq://"):
+        unlabeled_batch_table = _format_table_id(
+            batch_input_uri, gcp_cfg.project_id, bq_dataset_id
+        )
+        target_col = str(prep_cfg.get("target_column") or "is_delayed")
+        unlabeled_df = df.drop(columns=[target_col], errors="ignore").copy()
+        logger.info(
+            "Loading %d unlabeled batch input rows into %s ...",
+            len(unlabeled_df),
+            unlabeled_batch_table,
+        )
+        client.load_table_from_dataframe(
+            unlabeled_df, unlabeled_batch_table, job_config=truncate_cfg
+        ).result()
+
     logger.info("✓ Seeded baseline BigQuery tables for '%s' (%s).", model, environment)
-    return {
+    result: dict[str, Any] = {
         "model": model,
         "environment": environment,
         "rows": len(df),
         "train_table": train_table,
         "baseline_table": baseline_table,
     }
+    if unlabeled_batch_table:
+        result["unlabeled_batch_table"] = unlabeled_batch_table
+    return result
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

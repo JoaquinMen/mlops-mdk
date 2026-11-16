@@ -1,0 +1,47 @@
+# Default `pipeline_config.yml` for standalone training & registry models bound to `ct_training_pipeline`.
+# Copied by `mdk init <model_name> --pipeline ct_training_pipeline`.
+lite: true
+
+images:
+  standard:
+    artifact: standard:latest
+    build_config_dir: templates/images/standard
+    component_image: true
+  serving:
+    artifact: tabular-serving:latest
+    build_config_dir: templates/images/serving
+
+pipelines:
+  ${model_name}_training:
+    description: Decoupled training, Champion/Challenger gate & endpoint-free Model Registry promotion for ${model_name}
+    function: pipeline
+    module_path: templates/pipelines/ct_training_pipeline/pipeline.py
+
+components:
+  preprocess:
+    function: preprocess
+    module_path: templates/preprocessing/bq_tabular/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 8G
+
+  train:
+    function: train
+    module_path: templates/training/xgboost_sklearn/component.py
+    image_artifact: standard:latest
+    cpu: "4"
+    mem: 16G
+
+  evaluate:
+    function: evaluate
+    module_path: templates/evaluation/champion_challenger/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 8G
+
+  register:
+    function: register
+    module_path: templates/registration/vertex_model_registry/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 4G

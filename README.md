@@ -63,6 +63,12 @@ flowchart TB
 ```text
 fedex-mlops/
 ├── pyproject.toml                         # Root uv workspace & mdk CLI console script
+├── docs/demo/                             # Step-by-step client demo walkthroughs & batch runbooks
+│   ├── README_RANDOM_FOREST_DEMO.md       # Random Forest onboarding & Champion/Challenger bake-off
+│   ├── README_FEATURE_STORE_GOVERNANCE_DEMO.md # Feature Store AS OF joins, MLMD lineage & Evaluations tab
+│   ├── README_KNN_FEATURE_STORE_DEMO.md   # KNN + Vertex AI Feature Store walkthrough
+│   ├── README_BATCH_JOB_DEMO.md           # Client demo walkthrough for managed BatchPredictionJob
+│   └── README_BATCH_JOB.md                # Deep-dive batch architecture, 1M-row sizing & cadence guide
 ├── infra/terraform-lite/                  # Single-project MDK Lite + Continuous Training IaC
 ├── services/ct_submission_service/        # Hardened Cloud Run Pub/Sub -> PipelineJob webhook
 ├── src/mdk/                               # Agnostic MDK-Lightweight SDK & CLI (init/list/rm/validate/infra/run)
@@ -179,9 +185,11 @@ uv run mdk rm customs_clearance_eta        # asks for confirmation (pass --yes i
 
 `mdk rm` deletes only `models/<model_name>/` (`config/`, `state/`, compiled `.build/`). Shared `templates/` modules, other models, and Google Cloud resources (Model Registry, Endpoints, Model Monitors, schedules) are left untouched.
 
-> **Step-by-Step Client Demo Walkthroughs**:
-> - **Random Forest Onboarding**: See [`README_RANDOM_FOREST_DEMO.md`](./README_RANDOM_FOREST_DEMO.md) for a copy-pasteable guide showing how to plug in a new `RandomForestClassifier` model (`shipment_delay_rf`)—or run a head-to-head Challenger bake-off against XGBoost—while keeping the single KFP pipeline, online serving container, drift monitoring, and Cloud Run Continuous Training loop 100% unchanged.
-> - **Observability, Governance & Native Vertex AI Feature Store**: See [`README_FEATURE_STORE_GOVERNANCE_DEMO.md`](./README_FEATURE_STORE_GOVERNANCE_DEMO.md) for an end-to-end walkthrough of BigQuery-to-Endpoint ML Metadata lineage, BigQuery-backed Vertex AI Feature Groups with Point-in-Time `AS OF` joins, Model Registry `Evaluations` tab metrics, and automated GCS `model_card.json` provenance.
+> **Step-by-Step Client Demo Walkthroughs (`docs/demo/`)**:
+> - **Random Forest Onboarding**: See [`docs/demo/README_RANDOM_FOREST_DEMO.md`](./docs/demo/README_RANDOM_FOREST_DEMO.md) for a copy-pasteable guide showing how to plug in a new `RandomForestClassifier` model (`shipment_delay_rf`)—or run a head-to-head Challenger bake-off against XGBoost—while keeping the single KFP pipeline, online serving container, drift monitoring, and Cloud Run Continuous Training loop 100% unchanged.
+> - **Observability, Governance & Native Vertex AI Feature Store**: See [`docs/demo/README_FEATURE_STORE_GOVERNANCE_DEMO.md`](./docs/demo/README_FEATURE_STORE_GOVERNANCE_DEMO.md) for an end-to-end walkthrough of BigQuery-to-Endpoint ML Metadata lineage, BigQuery-backed Vertex AI Feature Groups with Point-in-Time `AS OF` joins, Model Registry `Evaluations` tab metrics, and automated GCS `model_card.json` provenance.
+> - **KNN + Vertex AI Feature Store**: See [`docs/demo/README_KNN_FEATURE_STORE_DEMO.md`](./docs/demo/README_KNN_FEATURE_STORE_DEMO.md) for onboarding a distance-based `KNeighborsClassifier` backed by Point-in-Time `AS OF` Feature Store joins.
+> - **Managed Vertex AI Batch Inference (`BatchPredictionJob`)**: See [`docs/demo/README_BATCH_JOB_DEMO.md`](./docs/demo/README_BATCH_JOB_DEMO.md) for the live client demo walkthrough (CLI + 5 GCP Console checkpoints) and [`docs/demo/README_BATCH_JOB.md`](./docs/demo/README_BATCH_JOB.md) for the full architecture, 1M-row scaling (`starting_replica_count`, `batch_size`, partitioned `batch_window_id` BigQuery consolidation), and inline windowed drift auto-retraining guide.
 
 ---
 

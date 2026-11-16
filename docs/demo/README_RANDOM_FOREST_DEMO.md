@@ -88,7 +88,7 @@ Without `--yes`, `mdk rm` asks for confirmation (and refuses to run in non-inter
 
 ### Step 1: Show the Reusable Random Forest `train` Slot in the Catalog
 
-[`templates/training/random_forest_sklearn/component.py`](./templates/training/random_forest_sklearn/component.py) implements the exact same `train` slot signature as XGBoost (`gcp_config_filename`, `pipeline_config_filename`, `general_config_filename`, `train_dataset`, `val_dataset`, `trained_model`, `train_metrics`) and bundles preprocessing + estimator into a single zero-skew `model.joblib`:
+[`templates/training/random_forest_sklearn/component.py`](../../templates/training/random_forest_sklearn/component.py) implements the exact same `train` slot signature as XGBoost (`gcp_config_filename`, `pipeline_config_filename`, `general_config_filename`, `train_dataset`, `val_dataset`, `trained_model`, `train_metrics`) and bundles preprocessing + estimator into a single zero-skew `model.joblib`:
 
 ```python
 model_pipeline = Pipeline(

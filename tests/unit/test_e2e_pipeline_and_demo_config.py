@@ -172,6 +172,176 @@ def test_vertex_online_endpoint_and_drift_monitor_slots(tmp_path):
     assert batch_mon_cfg.monitoring.target_endpoint is None
 
 
+def test_vertex_model_registry_and_vertex_batch_prediction_and_windowed_monitor_slots(tmp_path):
+    """Verifies endpoint-free register slot, batch_predict slot outputs, and windowed target_dataset_query monitor handoff."""
+    from mdk.model.batch import BatchPredictionResult
+    from templates.monitoring.vertex_drift_monitor.component import monitor
+    from templates.registration.vertex_model_registry.component import register
+    from templates.serving.vertex_batch_prediction.component import batch_predict
+
+    gcp_cfg = tmp_path / "dev.yml"
+    pipe_cfg = tmp_path / "pipeline_config.yml"
+    gen_cfg = tmp_path / "config.yml"
+
+    gcp_cfg.write_text(
+        yaml.safe_dump(
+            {
+                "project_id": "fedex-mlops",
+                "region": "us-central1",
+                "pipeline_service_account": "pipeline-sa@fedex-mlops.iam.gserviceaccount.com",
+                "data_bucket": "fedex-mlops-data",
+                "pipeline_staging_dir": "gs://fedex-mlops-data/staging",
+                "artifact_registry_repo": "us-central1-docker.pkg.dev/fedex-mlops/ml-pipelines-repo",
+                "experiment_name": "batch-exp",
+                "deployment_environment": "dev",
+                "bq_dataset_id": "ml_dataset",
+                "retrain_notification_channel": "projects/fedex-mlops/notificationChannels/999",
+            }
+        ),
+        encoding="utf-8",
+    )
+    pipe_cfg.write_text(yaml.safe_dump({"lite": True, "components": {}}), encoding="utf-8")
+    gen_cfg.write_text(
+        yaml.safe_dump(
+            {
+                "general": {
+                    "model_name": "batch-predictor",
+                    "model_inference_reference": "champion",
+                },
+                "model_registry": {
+                    "serving_container_image_uri": "tabular-serving:latest",
+                    "serving_container_ports": [8080],
+                    "model_version_aliases": ["champion"],
+                },
+                "batch_prediction": {
+                    "input_uri": "bq://{project_id}.{bq_dataset_id}.unlabeled_rows",
+                    "output_uri": "bq://{project_id}.{bq_dataset_id}.batch_predictions",
+                    "batch_size": 1000,
+                    "starting_replica_count": 2,
+                    "run_monitoring": True,
+                },
+                "model_monitoring": {
+                    "baseline_dataset_uri": "bq://{project_id}.{bq_dataset_id}.baseline_rows",
+                    "model_monitor_display_name": "batch-monitor",
+                    "model_monitor_job_display_name": "batch-drift-job",
+                    "feature_fields_schema_map": {"f1": "float"},
+                    "retraining": {
+                        "set_up_retraining": True,
+                        "training_pipeline_name": "batch_training",
+                        "inference_pipeline_name": "batch_inference",
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. Endpoint-free register slot uploads @champion + ModelEvaluation + model_card.json (never calls deploy_model)
+    trained_model = _fake_artifact(uri="gs://fedex-mlops-data/staging/model_dir")
+    scalar_metrics = _fake_artifact(
+        metadata={"roc_auc": 0.91, "f1": 0.84, "feature_group_id": "fg_x"}
+    )
+    reg_model = _fake_artifact()
+
+    with (
+        patch(
+            "mdk.model.registry.upload_model",
+            return_value="projects/123/locations/us-central1/models/777@1",
+        ) as mock_upload,
+        patch(
+            "mdk.model.registry.import_model_evaluation_to_vertex",
+            return_value="projects/123/locations/us-central1/models/777/evaluations/1",
+        ) as mock_eval,
+        patch(
+            "mdk.model.registry.upload_model_card",
+            return_value="gs://fedex-mlops-data/staging/model_dir/model_card.json",
+        ) as mock_card,
+        patch("mdk.model.deployment.deploy_model") as mock_deploy,
+    ):
+        register.python_func(
+            gcp_config_filename=str(gcp_cfg),
+            pipeline_config_filename=str(pipe_cfg),
+            general_config_filename=str(gen_cfg),
+            pipeline_job_name="train-job-1",
+            trained_model=trained_model,
+            scalar_metrics=scalar_metrics,
+            registered_model=reg_model,
+        )
+
+    mock_upload.assert_called_once()
+    mock_eval.assert_called_once()
+    mock_card.assert_called_once()
+    mock_deploy.assert_not_called()
+    assert reg_model.uri == "projects/123/locations/us-central1/models/777@1"
+
+    # 2. batch_predict slot emits serving_target (canonical BQ URI + windowed target_dataset_query) and lowercase 'true'
+    batch_job_art = _fake_artifact()
+    serving_target_art = _fake_artifact()
+    run_mon_file = tmp_path / "run_monitoring.txt"
+
+    fake_result = BatchPredictionResult(
+        batch_job_resource_name="projects/123/locations/us-central1/batchPredictionJobs/888",
+        model_resource_name="projects/123/locations/us-central1/models/777@1",
+        model_version_id="1",
+        canonical_output_uri="bq://fedex-mlops.ml_dataset.batch_predictions",
+        batch_window_id="win-20261112",
+        window_date="2026-11-12",
+        rows_written=6000,
+        error_rate=0.0,
+        target_dataset_query=(
+            "SELECT `f1`, `prediction_score` FROM `fedex-mlops.ml_dataset.batch_predictions` "
+            "WHERE DATE(prediction_timestamp) = '2026-11-12' AND batch_window_id = 'win-20261112'"
+        ),
+    )
+
+    with patch(
+        "mdk.model.batch.run_batch_prediction_and_consolidate",
+        return_value=fake_result,
+    ):
+        batch_predict.python_func(
+            gcp_config_filename=str(gcp_cfg),
+            pipeline_config_filename=str(pipe_cfg),
+            general_config_filename=str(gen_cfg),
+            pipeline_job_name="batch-infer-job-1",
+            batch_job_artifact=batch_job_art,
+            serving_target=serving_target_art,
+            run_monitoring=str(run_mon_file),
+        )
+
+    assert run_mon_file.read_text(encoding="utf-8") == "true"
+    assert serving_target_art.uri == "bq://fedex-mlops.ml_dataset.batch_predictions"
+    assert "batch_window_id = 'win-20261112'" in serving_target_art.metadata["target_dataset_query"]
+
+    # 3. monitor slot with empty baseline_dataset_uri='' resolves config baseline_dataset_uri and prioritizes target_dataset_query
+    mon_job_art = _fake_artifact()
+    mon_sched_art = _fake_artifact()
+    fake_mon_provider = MagicMock()
+    fake_mon_provider.set_up_monitoring.return_value = ("https://console.cloud.google.com/jobs/j9", None)
+
+    with patch(
+        "templates.monitoring.vertex_drift_monitor.component.VertexAIMonitoringProvider",
+        return_value=fake_mon_provider,
+    ) as mock_mon_cls:
+        monitor.python_func(
+            gcp_config_filename=str(gcp_cfg),
+            pipeline_config_filename=str(pipe_cfg),
+            general_config_filename=str(gen_cfg),
+            serving_target=serving_target_art,
+            baseline_dataset_uri="",
+            monitoring_job=mon_job_art,
+            monitoring_schedule=mon_sched_art,
+        )
+
+    mon_app_cfg = mock_mon_cls.call_args.kwargs["config"]
+    assert mon_app_cfg.monitoring.target_dataset_query == fake_result.target_dataset_query
+    assert mon_app_cfg.monitoring.target_dataset_uri is None
+    assert mon_app_cfg.monitoring.target_endpoint is None
+    fake_mon_provider.set_up_monitoring.assert_called_once_with(
+        baseline_dataset_uri="bq://fedex-mlops.ml_dataset.baseline_rows",
+        notification_channels=["projects/fedex-mlops/notificationChannels/999"],
+    )
+
+
 def test_pipeline_templates_own_contracts_and_shipment_delay_demo_validation():
     """Every pipeline template owns its slot contract + scaffold; config-only models validate into isolated KFP v2 IR."""
     repo_root = pathlib.Path(__file__).resolve().parents[2]
@@ -191,6 +361,16 @@ def test_pipeline_templates_own_contracts_and_shipment_delay_demo_validation():
         "train",
         "evaluate",
         "serve",
+        "monitor",
+    }
+    assert set(read_pipeline_slot_contracts(repo_root / "templates/pipelines/ct_training_pipeline/pipeline.py")) == {
+        "preprocess",
+        "train",
+        "evaluate",
+        "register",
+    }
+    assert set(read_pipeline_slot_contracts(repo_root / "templates/pipelines/batch_inference_pipeline/pipeline.py")) == {
+        "batch_predict",
         "monitor",
     }
 
@@ -277,3 +457,25 @@ def test_core_mdk_package_never_references_concrete_templates_or_demo_names():
         if token in py_file.read_text(encoding="utf-8")
     )
     assert offenders == []
+
+    # Domain column names must NEVER be hardcoded in src/mdk/ OR templates/ (including serving container!)
+    domain_columns = {
+        "shipment_id",
+        "dispatch_timestamp",
+        "distance_miles",
+        "package_weight_lbs",
+        "weather_severity_index",
+        "hub_utilization_pct",
+        "carrier_tier",
+        "origin_region",
+        "destination_region",
+        "is_delayed",
+    }
+    domain_offenders = sorted(
+        f"{py_file.relative_to(repo_root)}: {col}"
+        for root_dir in (repo_root / "src" / "mdk", repo_root / "templates")
+        for py_file in root_dir.rglob("*.py")
+        for col in domain_columns
+        if col in py_file.read_text(encoding="utf-8")
+    )
+    assert domain_offenders == []

@@ -176,6 +176,26 @@ def simulate_drift(
         serving_features_df, serving_window_table, job_config=truncate_cfg
     ).result()
 
+    batch_input_table: str | None = None
+    batch_input_uri = str(raw_cfg.get("batch_prediction", {}).get("input_uri") or "").strip()
+    if batch_input_uri.startswith("bq://"):
+        batch_input_table = validate_bq_table_identifier(
+            batch_input_uri.removeprefix("bq://").format(
+                project_id=gcp_cfg.project_id,
+                bq_dataset_id=bq_dataset_id,
+            )
+        )
+        target_col = str(prep_cfg.get("target_column") or "is_delayed")
+        unlabeled_drifted_df = drifted_df.drop(columns=[target_col], errors="ignore").copy()
+        logger.info(
+            "Writing %d drifted unlabeled batch input rows into %s ...",
+            len(unlabeled_drifted_df),
+            batch_input_table,
+        )
+        bq_client.load_table_from_dataframe(
+            unlabeled_drifted_df, batch_input_table, job_config=truncate_cfg
+        ).result()
+
     # Send live online prediction traffic to the Vertex AI Endpoint
     sent_count = 0
     endpoint_name = deploy_cfg.get("endpoint_name", "")
@@ -209,12 +229,15 @@ def simulate_drift(
     )
 
     logger.info("✓ Winter-storm drift simulation complete.")
-    return {
+    summary: dict[str, Any] = {
         "drifted_rows_appended": len(drifted_df),
         "serving_window_table": serving_window_table,
         "online_predictions_sent": sent_count,
         "monitoring_job_name": job_name,
     }
+    if batch_input_table:
+        summary["batch_input_table"] = batch_input_table
+    return summary
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
