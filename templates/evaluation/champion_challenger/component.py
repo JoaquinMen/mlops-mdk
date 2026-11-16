@@ -32,15 +32,14 @@ from sklearn.metrics import (
 
 import mdk.config
 import mdk.model.registry
+import mdk.util.central_metrics
 import mdk.util.framework
 import mdk.util.storage
 
 logger = logging.getLogger(__name__)
 
 
-@dsl.component(
-    target_image=mdk.util.framework.getTargetImage(__file__, "evaluate")
-)
+@dsl.component(target_image=mdk.util.framework.getTargetImage(__file__, "evaluate"))
 def evaluate(
     gcp_config_filename: str,
     pipeline_config_filename: str,
@@ -128,9 +127,7 @@ def evaluate(
         prec_thr = tp / (tp + fp) if (tp + fp) > 0 else 0.0
         rec_thr = tp / (tp + fn) if (tp + fn) > 0 else 0.0
         f1_thr = (
-            (2.0 * prec_thr * rec_thr) / (prec_thr + rec_thr)
-            if (prec_thr + rec_thr) > 0
-            else 0.0
+            (2.0 * prec_thr * rec_thr) / (prec_thr + rec_thr) if (prec_thr + rec_thr) > 0 else 0.0
         )
         fpr_thr = fp / (fp + tn) if (fp + tn) > 0 else 0.0
         confidence_curve.append(
@@ -162,18 +159,14 @@ def evaluate(
 
     challenger_score = challenger_metrics[primary_metric]
     passes_floor = (
-        challenger_score >= min_threshold
-        if higher_is_better
-        else challenger_score <= min_threshold
+        challenger_score >= min_threshold if higher_is_better else challenger_score <= min_threshold
     )
 
     # Attempt to load reigning Champion from Vertex AI Model Registry (`champion` alias)
     champion_score: Optional[float] = None
     model_ref_data = {
         "model_name": general_block["model_name"],
-        "model_inference_reference": general_block.get(
-            "model_inference_reference", "champion"
-        ),
+        "model_inference_reference": general_block.get("model_inference_reference", "champion"),
         "deployment_environment": gcp_cfg.deployment_environment,
     }
     try:
@@ -195,15 +188,11 @@ def evaluate(
             champion_metrics = {
                 "roc_auc": float(roc_auc_score(y_test, champion_probs)),
                 "f1": float(f1_score(y_test, champion_preds, zero_division=0)),
-                "precision": float(
-                    precision_score(y_test, champion_preds, zero_division=0)
-                ),
+                "precision": float(precision_score(y_test, champion_preds, zero_division=0)),
                 "recall": float(recall_score(y_test, champion_preds, zero_division=0)),
             }
             champion_score = champion_metrics[primary_metric]
-            scalar_metrics.log_metric(
-                f"champion_{primary_metric}", round(champion_score, 6)
-            )
+            scalar_metrics.log_metric(f"champion_{primary_metric}", round(champion_score, 6))
         finally:
             if os.path.exists(tmp_champ_path):
                 os.remove(tmp_champ_path)
@@ -224,6 +213,19 @@ def evaluate(
         blessed = passes_floor and beats_champion
 
     scalar_metrics.log_metric("is_blessed", 1.0 if blessed else 0.0)
+
+    # One line to the central observability hub: every evaluation, blessed or not.
+    mdk.util.central_metrics.emit_central_metric(
+        project_id=gcp_cfg.project_id,
+        environment=gcp_cfg.deployment_environment,
+        model_name=general_block["model_name"],
+        event="evaluation",
+        is_blessed=blessed,
+        primary_metric=primary_metric,
+        champion_score=champion_score,
+        test_rows=int(len(y_test)),
+        **{name: round(value, 6) for name, value in challenger_metrics.items()},
+    )
 
     test_meta = dict(getattr(test_dataset, "metadata", {}) or {})
     lineage_keys = (
@@ -248,8 +250,7 @@ def evaluate(
                 general_config_path=general_config_filename,
             )
             serving_img = (
-                stage_cfg.metadata.vertex_mr.serving_container_image_uri
-                or "tabular-serving:latest"
+                stage_cfg.metadata.vertex_mr.serving_container_image_uri or "tabular-serving:latest"
             )
             if "/" not in serving_img:
                 stage_cfg.metadata.vertex_mr.serving_container_image_uri = (

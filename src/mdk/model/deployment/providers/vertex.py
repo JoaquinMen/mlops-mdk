@@ -21,6 +21,7 @@ from typing import Any, Dict, Optional
 from google.cloud import aiplatform
 
 import mdk.config
+import mdk.util.central_metrics
 from mdk.model.deployment import strategies
 from mdk.model.deployment.models import DeploymentAppConfig
 from mdk.model.deployment.providers.base import DeploymentProvider
@@ -78,9 +79,7 @@ class VertexAIDeploymentProvider(DeploymentProvider):
         # The registry update logic directly mirrors the traffic split logic
         if isinstance(traffic_strategy, strategies.ExplicitTrafficSplitStrategy):
             return strategies.ExplicitTrafficRegistryUpdateStrategy()
-        if isinstance(
-            traffic_strategy, strategies.PrimaryDeploymentTrafficSplitStrategy
-        ):
+        if isinstance(traffic_strategy, strategies.PrimaryDeploymentTrafficSplitStrategy):
             return strategies.PrimaryDeploymentRegistryUpdateStrategy()
         if isinstance(traffic_strategy, strategies.ChallengerTrafficSplitStrategy):
             return strategies.ChallengerRegistryUpdateStrategy()
@@ -103,10 +102,8 @@ class VertexAIDeploymentProvider(DeploymentProvider):
         )
 
         model_ref_fields = set(mdk.config.ModelReferenceConfig.model_fields.keys())
-        model_reference_config_data = (
-            self.config.deployment.model_reference_config.model_dump(
-                include=model_ref_fields
-            )
+        model_reference_config_data = self.config.deployment.model_reference_config.model_dump(
+            include=model_ref_fields
         )
         try:
             model_to_deploy = get_vertex_ai_model_object_for_inference(
@@ -152,9 +149,7 @@ class VertexAIDeploymentProvider(DeploymentProvider):
         # Check if the exact model version is already deployed
         found_deployed_model_id = None
         for deployed_model_id, details in deployed_models_details.items():
-            if details[
-                "vertex_ai_model_resource_name"
-            ] == model_to_deploy.resource_name and str(
+            if details["vertex_ai_model_resource_name"] == model_to_deploy.resource_name and str(
                 details["vertex_ai_model_version_id"]
             ) == str(model_to_deploy.version_id):
                 found_deployed_model_id = deployed_model_id
@@ -170,9 +165,7 @@ class VertexAIDeploymentProvider(DeploymentProvider):
             isinstance(deployment_strategy, strategies.DeployNewModelToEndpointStrategy)
             and self.config.gcp.pipeline_service_account
         ):
-            extra_deploy_kwargs["service_account"] = (
-                self.config.gcp.pipeline_service_account
-            )
+            extra_deploy_kwargs["service_account"] = self.config.gcp.pipeline_service_account
 
         # Execute the chosen strategy
         deployment_strategy.execute_deployment_action(
@@ -185,15 +178,12 @@ class VertexAIDeploymentProvider(DeploymentProvider):
             max_replica_count=self.config.deployment.max_replica_count,
             **extra_deploy_kwargs,
         )
-        logger.info(
-            f"Successfully updated or deployed model to endpoint: {endpoint.resource_name}"
-        )
+        logger.info(f"Successfully updated or deployed model to endpoint: {endpoint.resource_name}")
+        self._emit_deployment_metrics(endpoint, model_to_deploy)
 
         # Cleanly undeploy demoted 0%-traffic model replicas after primary Champion cutover
         if (
-            isinstance(
-                traffic_strategy, strategies.PrimaryDeploymentTrafficSplitStrategy
-            )
+            isinstance(traffic_strategy, strategies.PrimaryDeploymentTrafficSplitStrategy)
             and found_deployed_model_id is None
             and deployed_models_details
         ):
@@ -223,11 +213,37 @@ class VertexAIDeploymentProvider(DeploymentProvider):
                 deployed_models_details=deployed_models_details,
             )
         else:
-            logger.info(
-                "Skipping Expanded Model Registry update (Lite Mode or empty endpoint)."
-            )
+            logger.info("Skipping Expanded Model Registry update (Lite Mode or empty endpoint).")
 
         return endpoint.resource_name
+
+    def _emit_deployment_metrics(
+        self, endpoint: aiplatform.Endpoint, model_to_deploy: aiplatform.Model
+    ) -> None:
+        """Writes one central-metrics line per deployed model on the endpoint.
+
+        This is the only place that ties a Cloud Monitoring `deployed_model_id` back to a model
+        name and version. Best effort: a failure here never fails the deployment.
+        """
+        try:
+            live_split = dict(aiplatform.Endpoint(endpoint.resource_name).traffic_split)
+        except Exception as split_err:
+            logger.warning(
+                "Could not read the endpoint traffic split for central metrics: %s", split_err
+            )
+            return
+        for deployed_model_id, traffic_pct in live_split.items():
+            mdk.util.central_metrics.emit_central_metric(
+                project_id=self.config.gcp.project_id,
+                environment=self.config.gcp.deployment_environment,
+                model_name=self.config.deployment.model_reference_config.model_name,
+                event="deployment",
+                endpoint_id=str(endpoint.name),
+                model_resource_name=str(model_to_deploy.resource_name),
+                model_version_id=str(model_to_deploy.version_id),
+                deployed_model_id=str(deployed_model_id),
+                traffic_pct=int(traffic_pct),
+            )
 
     def delete_endpoint(self, endpoint_resource_name: str) -> None:
         """
@@ -240,9 +256,7 @@ class VertexAIDeploymentProvider(DeploymentProvider):
         if not endpoint_resource_name:
             raise ValueError("Endpoint resource name cannot be empty for deletion.")
 
-        logger.info(
-            f"Attempting to delete Vertex AI endpoint: {endpoint_resource_name}"
-        )
+        logger.info(f"Attempting to delete Vertex AI endpoint: {endpoint_resource_name}")
         try:
             # Instantiate the Endpoint object using its full resource name
             endpoint = aiplatform.Endpoint(endpoint_resource_name)
@@ -260,15 +274,11 @@ class VertexAIDeploymentProvider(DeploymentProvider):
                     endpoint.undeploy(deployed_model_id=deployed_model.id)
                 logger.info(f"All models undeployed from {endpoint_resource_name}.")
             else:
-                logger.info(
-                    f"No models found on endpoint {endpoint_resource_name} to undeploy."
-                )
+                logger.info(f"No models found on endpoint {endpoint_resource_name} to undeploy.")
 
             # Delete the empty endpoint
             endpoint.delete(sync=True)
-            logger.info(
-                f"Successfully deleted Vertex AI endpoint: {endpoint_resource_name}"
-            )
+            logger.info(f"Successfully deleted Vertex AI endpoint: {endpoint_resource_name}")
 
         except Exception as e:
             logger.error(
@@ -281,9 +291,7 @@ class VertexAIDeploymentProvider(DeploymentProvider):
                 f"See logs for details. Error: {e}"
             ) from e
 
-    def undeploy_model(
-        self, endpoint_resource_name: str, deployed_model_id: str
-    ) -> None:
+    def undeploy_model(self, endpoint_resource_name: str, deployed_model_id: str) -> None:
         """
         Deletes a Vertex AI endpoint along with any deployed models on it.
 
@@ -319,9 +327,7 @@ class VertexAIDeploymentProvider(DeploymentProvider):
                 f"See logs for details. Error: {e}"
             ) from e
 
-    def _get_models_from_endpoint(
-        self, endpoint: aiplatform.Endpoint
-    ) -> Dict[str, Any]:
+    def _get_models_from_endpoint(self, endpoint: aiplatform.Endpoint) -> Dict[str, Any]:
         """Helper to get details of models currently on the endpoint."""
         models_dict = {}
         for model in endpoint.list_models():
