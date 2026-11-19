@@ -1,0 +1,118 @@
+general:
+  model_name: shipment-delay-spark-predictor
+  model_inference_reference: champion
+
+spark:
+  runtime_version: "2.3"
+  ttl_seconds: 1800
+  subnetwork_uri: null
+  properties:
+    spark.driver.cores: "4"
+    spark.executor.cores: "4"
+    spark.dynamicAllocation.initialExecutors: "2"
+    spark.dynamicAllocation.maxExecutors: "4"
+
+spark_preprocessing:
+  raw_source_bq_table: "{project_id}.{bq_dataset_id}.shipment_delays_train"
+  curated_bq_table: "{project_id}.{bq_dataset_id}.shipment_delays_spark_curated"
+  batch_id_prefix: "mdk-spark-curate"
+  deduplicate: true
+  lookback_days: null
+  max_rows_per_class: null
+  numeric_filters:
+    distance_miles:
+      min: 0.0
+    package_weight_lbs:
+      min: 0.0
+    weather_severity_index:
+      min: 0.0
+      max: 1.0
+    hub_utilization_pct:
+      min: 0.0
+      max: 100.0
+
+preprocessing:
+  source_bq_table: "{project_id}.{bq_dataset_id}.shipment_delays_train"
+  baseline_bq_table: "{project_id}.{bq_dataset_id}.shipment_delays_baseline"
+  timestamp_column: dispatch_timestamp
+  id_columns:
+    - shipment_id
+  target_column: is_delayed
+  numeric_features:
+    - distance_miles
+    - package_weight_lbs
+    - weather_severity_index
+    - hub_utilization_pct
+  categorical_features:
+    - carrier_tier
+    - origin_region
+    - destination_region
+  train_split: 0.70
+  val_split: 0.15
+  test_split: 0.15
+  rolling_window_rows: 1200
+  export_split: test
+  export_gcs_uri: "gs://{data_bucket}/spark_exports/shipment_delay_spark/test/data.parquet"
+
+training:
+  model_filename: model.joblib
+  hyperparameters:
+    n_estimators: 150
+    max_depth: 5
+    learning_rate: 0.08
+    subsample: 0.85
+    colsample_bytree: 0.85
+    random_state: 42
+
+evaluation:
+  primary_metric: roc_auc
+  higher_is_better: true
+  min_threshold: 0.72
+  min_improvement_delta: 0.002
+
+model_registry:
+  serving_container_image_uri: tabular-serving:latest
+  serving_container_ports:
+    - 8080
+  model_version_aliases:
+    - champion
+  model_version_description: "Logistics Shipment Delay Spark-Curated XGBoost + Scikit-Learn Pipeline"
+  model_labels:
+    domain: logistics
+    framework: xgboost-sklearn
+    spark_enabled: "true"
+
+deployment:
+  endpoint_name: shipment-delay-spark-endpoint
+  machine_type: n1-standard-2
+  min_replica_count: 1
+  max_replica_count: 1
+  is_primary_deployment: true
+
+spark_kpi:
+  input_gcs_uri: "gs://{data_bucket}/spark_exports/shipment_delay_spark/test/data.parquet"
+  output_kpi_bq_table: "{project_id}.{bq_dataset_id}.shipment_delay_spark_kpi_metrics"
+  batch_id_prefix: "mdk-spark-kpi"
+  group_by_columns:
+    - origin_region
+    - carrier_tier
+  numeric_kpi_columns:
+    - distance_miles
+    - hub_utilization_pct
+    - weather_severity_index
+  emit_central_metrics: true
+
+# Continuous Training and Model Monitoring are intentionally disabled for this template.
+schedules:
+  shipment_delay_spark_train: null
+  shipment_delay_spark_kpi: null
+
+additional_pipeline_labels:
+  shipment_delay_spark_train:
+    domain: logistics
+    lifecycle: spark-train-online
+    ct_enabled: "false"
+  shipment_delay_spark_kpi:
+    domain: logistics
+    lifecycle: spark-kpi
+    ct_enabled: "false"

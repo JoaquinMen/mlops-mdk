@@ -1,0 +1,12 @@
+project_id: fedex-mlops
+region: us-central1
+pipeline_service_account: mdk-pipeline-dev-sa@fedex-mlops.iam.gserviceaccount.com
+data_bucket: fedex-mlops-dev-mdk-data
+pipeline_staging_dir: gs://fedex-mlops-dev-mdk-data/staging
+artifact_registry_repo: us-central1-docker.pkg.dev/fedex-mlops/ml-pipelines-repo
+expanded_model_registry_endpoint: ''
+experiment_name: shipment-delay-spark-dev
+deployment_environment: dev
+bq_dataset_id: ml_dataset
+kfp_artifact_registry_repo: https://us-central1-kfp.pkg.dev/fedex-mlops/kfp-pipelines-repo
+spark_subnetwork_uri: projects/fedex-mlops/regions/us-central1/subnetworks/mdk-spark-dev-subnet

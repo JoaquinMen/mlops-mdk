@@ -68,7 +68,8 @@ fedex-mlops/
 │   ├── README_FEATURE_STORE_GOVERNANCE_DEMO.md # Feature Store AS OF joins, MLMD lineage & Evaluations tab
 │   ├── README_KNN_FEATURE_STORE_DEMO.md   # KNN + Vertex AI Feature Store walkthrough
 │   ├── README_BATCH_JOB_DEMO.md           # Client demo walkthrough for managed BatchPredictionJob
-│   └── README_BATCH_JOB.md                # Deep-dive batch architecture, 1M-row sizing & cadence guide
+│   ├── README_BATCH_JOB.md                # Deep-dive batch architecture, 1M-row sizing & cadence guide
+│   └── README_SPARK_PIPELINE_DEMO.md      # Dataproc Serverless Stage 1 curation, online deploy & Stage 3 Pandas KPI demo
 ├── infra/terraform-lite/                  # Single-project MDK Lite + Continuous Training IaC
 ├── services/ct_submission_service/        # Hardened Cloud Run Pub/Sub -> PipelineJob webhook
 ├── src/mdk/                               # Agnostic MDK-Lightweight SDK & CLI (init/list/rm/validate/infra/run)

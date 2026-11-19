@@ -832,4 +832,28 @@ def test_spark_pipelines_scaffold_validate_clone_and_domain_purity(
     assert cloned_report["valid"] is True
 
 
+def test_shipment_delay_spark_showcase_model_validates_and_disables_ct() -> None:
+    """models/shipment_delay_spark passes mdk validate, ships state/dev.yml, and disables CT/monitoring."""
+    from mdk.cli.validate import validate_model
+
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    model_dir = repo_root / "models" / "shipment_delay_spark"
+    assert model_dir.is_dir()
+
+    report = validate_model("shipment_delay_spark")
+    assert report["valid"] is True
+    assert set(report["pipelines"]) == {"shipment_delay_spark_train", "shipment_delay_spark_kpi"}
+
+    cfg = yaml.safe_load((model_dir / "config" / "config.yml").read_text(encoding="utf-8"))
+    assert "model_monitoring" not in cfg
+    assert cfg["schedules"]["shipment_delay_spark_train"] is None
+    assert cfg["schedules"]["shipment_delay_spark_kpi"] is None
+
+    state_cfg = mdk.config.GCPConfig.from_yaml_file(str(model_dir / "state" / "dev.yml"))
+    assert state_cfg.spark_subnetwork_uri is not None
+    assert "mdk-spark-dev-subnet" in state_cfg.spark_subnetwork_uri
+    assert (repo_root / "docs" / "demo" / "README_SPARK_PIPELINE_DEMO.md").is_file()
+
+
+
 
