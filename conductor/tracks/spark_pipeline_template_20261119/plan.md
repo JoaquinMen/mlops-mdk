@@ -35,11 +35,11 @@
     - [x] Write failing unit test verifying `models/shipment_delay_spark/` passes `mdk validate` and `mdk list` discovers both `shipment_delay_spark_train` and `shipment_delay_spark_kpi` with zero monitoring/CT schedules
     - [x] Create `models/shipment_delay_spark/{config/{config,pipeline_config},state/dev}.yml`, author `docs/demo/README_SPARK_PIPELINE_DEMO.md`, and link it from `README.md`
     - [x] Run full offline quality gate: `uv run ruff check src templates services scripts tests`, `uv run mypy ...`, `uv run mdk validate`, `CI=true uv run pytest --cov=mdk --cov=templates --cov=services --cov=scripts --cov-fail-under=80`, and `run-security-scanner`
-- [ ] Task: Execute optional live GCP smoke test & clean billable resource teardown (`fedex-mlops` / `us-central1`)
-    - [ ] Confirm with user before cloud mutations; run `mdk infra up --model shipment_delay_spark --env dev --auto-approve` (applying Dataproc APIs/IAM/PGA subnet) and ensure `shipment_delays_train` is seeded
-    - [ ] Run `mdk run shipment_delay_spark_train --env dev --wait` and verify Stage 1 Dataproc Serverless curation -> `shipment_delays_spark_curated` -> `bq_tabular_export` GCS Parquet -> XGBoost training -> `@champion` online endpoint deployment
-    - [ ] Run `mdk run shipment_delay_spark_kpi --env dev --skip-image-build --wait` and verify Stage 3 Dataproc Serverless `applyInPandas` -> `shipment_delay_spark_kpi_metrics` (Append mode) + `aif.mlops.metrics` `event="kpi"`
-    - [ ] Tear down billable smoke-test endpoint/tables/batches while preserving IAM Service Accounts & Workload Identity Federation
+- [~] Task: Execute optional live GCP smoke test & clean billable resource teardown (`fedex-mlops` / `us-central1`)
+    - [x] Confirm with user before cloud mutations; run `mdk infra up --model shipment_delay_spark --env dev --auto-approve` (applying Dataproc APIs/IAM/PGA subnet `mdk-spark-dev-subnet`) and ensure `shipment_delays_train` is seeded (`6,000` rows)
+    - [x] Run `mdk run shipment_delay_spark_train --env dev --wait` (`mdk-spark-online-pipeline-20261119163406`) and verify Stage 1 Dataproc Serverless curation (`mdk-spark-curate-20261119163741-dd80ff`, `6,000` rows -> `shipment_delays_spark_curated`) -> `bq_tabular_export` GCS Parquet (`14,466` bytes) -> XGBoost training (`roc_auc=0.807083`) -> `@champion` online endpoint deployment (`shipment-delay-spark-endpoint`, `8013008196522213376`, live `[STORM]` score `0.9597`)
+    - [x] Run `mdk run shipment_delay_spark_kpi --env dev --skip-image-build --wait` (`mdk-spark-kpi-pipeline-20261119170822`) and verify Stage 3 Dataproc Serverless `applyInPandas` (`mdk-spark-kpi-20261119170850-54e662`) -> `shipment_delay_spark_kpi_metrics` (`12` groups, `180` rows, Append mode) + `aif.mlops.metrics` `event="kpi"`
+    - [ ] Tear down billable smoke-test endpoint/tables/batches while preserving IAM Service Accounts & Workload Identity Federation *(deferred per user request to visually inspect live resources first)*
 - [ ] Task: Conductor - User Manual Verification 'Phase 3: Showcase Model, Demo Guide, Offline Verification Gate, & Optional Live GCP Smoke Test' (Protocol in workflow.md)
 
 ---
