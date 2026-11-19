@@ -1,6 +1,6 @@
 # Track Index: `spark_pipeline_template` (`spark_pipeline_template_20261119`)
 
-- **Status**: `new` (`[ ]`) on branch `spark-template`
+- **Status**: `completed` (`[x]`) on branch `spark-template`
 - **Base**: `main@96017ae`
 - **Repository**: `https://github.com/JoaquinMen/mlops-mdk.git`
 

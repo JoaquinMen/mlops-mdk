@@ -2,9 +2,9 @@
   "track_id": "spark_pipeline_template_20261119",
   "title": "spark_pipeline_template",
   "type": "feature",
-  "status": "in_progress",
+  "status": "completed",
   "branch": "spark-template",
   "created_at": "2026-11-19T14:38:00Z",
-  "updated_at": "2026-11-19T15:02:00Z",
+  "updated_at": "2026-11-19T18:16:00Z",
   "description": "Add reusable Dataproc Serverless (Runtime 2.3) SDK (src/mdk/spark/), Terraform API/IAM/PGA networking, decoupled spark_online_pipeline (Stage 1 Spark curation -> bq_tabular_export GCS Parquet -> train -> evaluate -> online endpoint, zero monitoring/CT) and spark_kpi_pipeline (Stage 3 PySpark applyInPandas KPI table append + central_metrics event='kpi'), shipment_delay_spark showcase, and docs/demo/README_SPARK_PIPELINE_DEMO.md."
 }
