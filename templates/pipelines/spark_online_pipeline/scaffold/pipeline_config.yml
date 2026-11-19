@@ -1,0 +1,66 @@
+# Default `pipeline_config.yml` for models bound to `spark_online_pipeline` + `spark_kpi_pipeline`.
+# Copied by `mdk init <model_name> --pipeline spark_online_pipeline`.
+lite: true
+
+images:
+  standard:
+    artifact: standard:latest
+    build_config_dir: templates/images/standard
+    component_image: true
+  serving:
+    artifact: tabular-serving:latest
+    build_config_dir: templates/images/serving
+
+pipelines:
+  ${model_name}_train:
+    description: Stage 1 Dataproc Serverless curation, training, Champion/Challenger gate & online endpoint deploy for ${model_name}
+    function: pipeline
+    module_path: templates/pipelines/spark_online_pipeline/pipeline.py
+
+  ${model_name}_kpi:
+    description: Decoupled Stage 3 Dataproc Serverless Pandas KPI evaluation for ${model_name}
+    function: pipeline
+    module_path: templates/pipelines/spark_kpi_pipeline/pipeline.py
+
+components:
+  spark_preprocess:
+    function: spark_preprocess
+    module_path: templates/preprocessing/dataproc_spark_curate/component.py
+    image_artifact: standard:latest
+    cpu: "1"
+    mem: 4G
+
+  preprocess:
+    function: preprocess
+    module_path: templates/preprocessing/bq_tabular_export/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 8G
+
+  train:
+    function: train
+    module_path: templates/training/xgboost_sklearn/component.py
+    image_artifact: standard:latest
+    cpu: "4"
+    mem: 16G
+
+  evaluate:
+    function: evaluate
+    module_path: templates/evaluation/champion_challenger/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 8G
+
+  serve:
+    function: serve
+    module_path: templates/serving/vertex_online_endpoint/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 4G
+
+  spark_kpi:
+    function: spark_kpi
+    module_path: templates/evaluation/dataproc_spark_kpi/component.py
+    image_artifact: standard:latest
+    cpu: "1"
+    mem: 4G

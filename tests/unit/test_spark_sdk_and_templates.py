@@ -761,3 +761,75 @@ def test_stage1_and_stage3_pyspark_job_entrypoints_with_mocked_pyspark(
     fake_spark.stop.assert_called_once()
 
 
+def test_spark_pipelines_scaffold_validate_clone_and_domain_purity(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`spark_online_pipeline` scaffold initializes, validates, compiles both pipelines, and clones cleanly."""
+    import shutil
+
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+
+    # 1. Zero domain column hardcoding in Spark SDK or new Spark/export templates
+    forbidden_domain_tokens = (
+        "shipment_id",
+        "dispatch_timestamp",
+        "origin_region",
+        "destination_region",
+        "carrier_tier",
+        "is_delayed",
+        "shipment_delay_spark",
+    )
+    for rel_dir in (
+        "src/mdk/spark",
+        "templates/preprocessing/dataproc_spark_curate",
+        "templates/preprocessing/bq_tabular_export",
+        "templates/evaluation/dataproc_spark_kpi",
+        "templates/pipelines/spark_online_pipeline",
+        "templates/pipelines/spark_kpi_pipeline",
+    ):
+        target_dir = repo_root / rel_dir
+        assert target_dir.is_dir(), f"Expected template/SDK directory: {target_dir}"
+        for py_file in target_dir.rglob("*.py"):
+            content = py_file.read_text(encoding="utf-8")
+            for token in forbidden_domain_tokens:
+                assert token not in content, f"Forbidden domain token '{token}' found in {py_file}"
+
+    # 2. Initialize from scaffold in isolated workspace, validate both pipelines, and test `--from` re-rooting
+    shutil.copytree(repo_root / "templates", tmp_path / "templates")
+    (tmp_path / "models").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    from mdk.cli.init import init as cli_init
+    from mdk.cli.validate import validate_model
+
+    model_dir = cli_init(model_name="pricing_spark", pipeline="spark_online_pipeline")
+    report = validate_model("pricing_spark")
+    assert report["valid"] is True
+    assert set(report["pipelines"]) == {"pricing_spark_train", "pricing_spark_kpi"}
+
+    # Add a dev.yml with spark_subnetwork_uri and clone with `--from`
+    (model_dir / "state" / "dev.yml").write_text(
+        yaml.safe_dump(
+            _base_gcp_config("projects/p/regions/us-central1/subnetworks/mdk-spark-dev-subnet").model_dump(
+                mode="json"
+            )
+        ),
+        encoding="utf-8",
+    )
+    cloned_dir = cli_init(model_name="pricing_spark_v2", from_model="pricing_spark")
+    cloned_cfg = yaml.safe_load((cloned_dir / "config" / "config.yml").read_text(encoding="utf-8"))
+    cloned_state = yaml.safe_load((cloned_dir / "state" / "dev.yml").read_text(encoding="utf-8"))
+
+    assert cloned_cfg["spark_preprocessing"]["curated_bq_table"].endswith("pricing_spark_v2_curated")
+    assert "pricing_spark_v2" in cloned_cfg["preprocessing"]["export_gcs_uri"]
+    assert "pricing_spark_v2" in cloned_cfg["spark_kpi"]["input_gcs_uri"]
+    assert cloned_cfg["spark_kpi"]["output_kpi_bq_table"].endswith("pricing_spark_v2_kpi_metrics")
+    assert (
+        cloned_state["spark_subnetwork_uri"]
+        == "projects/p/regions/us-central1/subnetworks/mdk-spark-dev-subnet"
+    )
+    cloned_report = validate_model("pricing_spark_v2")
+    assert cloned_report["valid"] is True
+
+
+

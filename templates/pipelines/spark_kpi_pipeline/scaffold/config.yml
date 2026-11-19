@@ -1,0 +1,30 @@
+# Standalone `config.yml` for models bound only to `spark_kpi_pipeline`.
+general:
+  model_name: ${model_name_kebab}-kpi
+  model_inference_reference: champion
+
+spark:
+  runtime_version: "2.3"
+  ttl_seconds: 1800
+  subnetwork_uri: null
+  properties:
+    spark.driver.cores: "4"
+    spark.executor.cores: "4"
+    spark.dynamicAllocation.initialExecutors: "2"
+    spark.dynamicAllocation.maxExecutors: "4"
+
+preprocessing:
+  timestamp_column: TODO_timestamp_column
+  target_column: TODO_target_column
+
+spark_kpi:
+  input_gcs_uri: "gs://{data_bucket}/spark_exports/${model_name}/test/data.parquet"
+  output_kpi_bq_table: "{project_id}.{bq_dataset_id}.${model_name}_kpi_metrics"
+  batch_id_prefix: "mdk-spark-kpi"
+  group_by_columns:
+    - TODO_group_column
+  numeric_kpi_columns: []
+  emit_central_metrics: true
+
+schedules:
+  ${model_name}_kpi: null
