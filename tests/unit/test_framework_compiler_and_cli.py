@@ -1331,3 +1331,52 @@ def pipeline(environment: str = "dev"):
     stale_sched.delete.assert_called_once()
     fake_job.create_schedule.assert_not_called()
 
+
+def test_infra_up_exports_optional_spark_subnetwork_uri_to_state(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`mdk infra up` writes spark_subnetwork_uri from Terraform outputs into state/<env>.yml."""
+    import json
+
+    _write_minimal_fixture_repo(tmp_path)
+    (tmp_path / "infra" / "terraform-lite").mkdir(parents=True)
+    (tmp_path / "services" / "ct_submission_service").mkdir(parents=True)
+    (tmp_path / "services" / "ct_submission_service" / "Dockerfile").write_text("FROM scratch\n")
+    monkeypatch.chdir(tmp_path)
+
+    from mdk.cli.infra import infra
+
+    tf_outputs = {
+        "project_id": {"value": "test-proj"},
+        "region": {"value": "us-central1"},
+        "pipeline_service_account": {"value": "sa@test-proj.iam.gserviceaccount.com"},
+        "data_bucket": {"value": "test-proj-dev-mdk-data"},
+        "pipeline_staging_dir": {"value": "gs://test-proj-dev-mdk-data/staging"},
+        "artifact_registry_repo": {"value": "us-central1-docker.pkg.dev/test-proj/ml-pipelines-repo"},
+        "kfp_artifact_registry_repo": {"value": "https://us-central1-kfp.pkg.dev/test-proj/kfp-pipelines-repo"},
+        "retrain_notification_channel": {"value": "projects/test-proj/notificationChannels/1"},
+        "spark_subnetwork_uri": {
+            "value": "projects/test-proj/regions/us-central1/subnetworks/mdk-spark-dev-subnet"
+        },
+    }
+
+    def _fake_run_tf(_tf_dir, args, capture_json=False):
+        if capture_json:
+            return json.dumps(tf_outputs)
+        return ""
+
+    with (
+        patch("mdk.cli.infra._run_tf", side_effect=_fake_run_tf),
+        patch("mdk.cli.infra.build_and_push_image", return_value="img@sha256:abc"),
+        patch("mdk.cli.infra.get_repo_root", return_value=tmp_path),
+    ):
+        state_path = infra(action="up", model="demo_model", environment="dev", project="test-proj")
+
+    assert state_path is not None
+    saved = yaml.safe_load(state_path.read_text(encoding="utf-8"))
+    assert (
+        saved["spark_subnetwork_uri"]
+        == "projects/test-proj/regions/us-central1/subnetworks/mdk-spark-dev-subnet"
+    )
+
+

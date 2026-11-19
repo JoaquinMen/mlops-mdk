@@ -309,6 +309,7 @@ def infra(
         "experiment_name": f"{target_model.replace('_', '-')}-{environment}",
         "deployment_environment": environment,
         "retrain_notification_channel": _out("retrain_notification_channel"),
+        "spark_subnetwork_uri": _out("spark_subnetwork_uri"),
     }
     validated = GCPConfig.model_validate(state_dict)
 
