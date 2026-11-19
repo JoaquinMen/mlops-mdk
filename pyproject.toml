@@ -11,6 +11,7 @@ dependencies = [
     "google-auth>=2.35.0",
     "google-cloud-aiplatform>=1.101.0",
     "google-cloud-bigquery>=3.25.0",
+    "google-cloud-dataproc>=5.18.0",
     "google-cloud-storage>=2.18.0",
     "joblib>=1.4.0",
     "kfp>=2.13.0",
