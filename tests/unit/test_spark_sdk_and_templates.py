@@ -283,3 +283,481 @@ def test_run_pyspark_batch_uses_regional_client_and_cancels_on_sigterm(
     mock_op_cancel.cancel.assert_called_once()
     mock_dp_cancel.delete_batch.assert_called_once()
     assert captured_handlers[signal.SIGTERM] is original_handler
+
+
+def test_stage1_dataproc_spark_curate_job_hygiene_and_component(tmp_path: pathlib.Path) -> None:
+    """Stage 1 PySpark job compiles cleanly without banned patterns, and KFP slot wires outputs."""
+    import json
+    import py_compile
+
+    from mdk.spark.models import SparkBatchResult
+    from templates.preprocessing.dataproc_spark_curate import component as curate_comp
+    from templates.preprocessing.dataproc_spark_curate import job as curate_job
+
+    # 1. Static hygiene & syntax verification on PySpark script
+    job_path = pathlib.Path(curate_job.__file__)
+    py_compile.compile(str(job_path), doraise=True)
+    src = job_path.read_text(encoding="utf-8")
+    assert '.master("local' not in src
+    assert ".master('local" not in src
+    assert "spark.jars.packages" not in src
+    assert "print(" not in src
+
+    # 2. Pure-Python argument & filter parsing
+    parsed = curate_job.parse_args(
+        [
+            "--source-table",
+            "proj.ds.raw_events",
+            "--curated-table",
+            "proj.ds.curated_events",
+            "--timestamp-column",
+            "event_ts",
+            "--target-column",
+            "label",
+            "--id-columns-json",
+            json.dumps(["entity_id"]),
+            "--numeric-filters-json",
+            json.dumps({"metric_a": {"min": 0.0, "max": 100.0}}),
+            "--deduplicate",
+            "true",
+        ]
+    )
+    filters = curate_job.build_numeric_filter_specs(parsed.numeric_filters_json)
+    assert filters == [("metric_a", 0.0, 100.0)]
+
+    # 3. KFP slot execution (mocked Dataproc + BQ row count)
+    gcp_path = tmp_path / "dev.yml"
+    gcp_path.write_text(
+        yaml.safe_dump(_base_gcp_config("projects/test-proj/regions/us-central1/subnetworks/s").model_dump(mode="json")),
+        encoding="utf-8",
+    )
+    gen_cfg = {
+        "general": {"model_name": "generic-spark-model", "model_inference_reference": "champion"},
+        "spark": {"runtime_version": "2.3"},
+        "spark_preprocessing": {
+            "raw_source_bq_table": "{project_id}.{bq_dataset_id}.raw_events",
+            "curated_bq_table": "{project_id}.{bq_dataset_id}.curated_events",
+            "deduplicate": True,
+            "numeric_filters": {"metric_a": {"min": 0.0, "max": 10.0}},
+        },
+        "preprocessing": {
+            "source_bq_table": "{project_id}.{bq_dataset_id}.raw_events",
+            "timestamp_column": "event_ts",
+            "id_columns": ["entity_id"],
+            "target_column": "label",
+            "numeric_features": ["metric_a"],
+            "categorical_features": ["cat_a"],
+        },
+    }
+    gen_path = tmp_path / "config.yml"
+    gen_path.write_text(yaml.safe_dump(gen_cfg), encoding="utf-8")
+
+    curated_out = tmp_path / "curated_bq_table.txt"
+    metrics_artifact = MagicMock()
+    metrics_artifact.metadata = {}
+
+    fake_result = SparkBatchResult(
+        batch_id="mdk-spark-curate-1",
+        batch_resource_name="projects/test-proj/locations/us-central1/batches/mdk-spark-curate-1",
+        state="SUCCEEDED",
+        staged_script_uri="gs://test-proj-dev-mdk-data/spark_jobs/job-abc.py",
+        console_url="https://console.cloud.google.com/dataproc/batches/us-central1/mdk-spark-curate-1/monitoring?project=test-proj",
+    )
+    fake_bq_client = MagicMock()
+    fake_row = MagicMock()
+    fake_row.__getitem__.side_effect = lambda k: 4200 if k == "row_count" else None
+    fake_bq_client.query.return_value.result.return_value = [fake_row]
+
+    with (
+        patch("templates.preprocessing.dataproc_spark_curate.component.run_pyspark_batch", return_value=fake_result) as mock_run,
+        patch("templates.preprocessing.dataproc_spark_curate.component.bigquery.Client", return_value=fake_bq_client),
+    ):
+        curate_comp.spark_preprocess.python_func(
+            gcp_config_filename=str(gcp_path),
+            pipeline_config_filename="unused.yml",
+            general_config_filename=str(gen_path),
+            pipeline_job_name="pipe-job-123",
+            curated_bq_table=str(curated_out),
+            curation_metrics=metrics_artifact,
+        )
+
+    assert curated_out.read_text(encoding="utf-8").strip() == "test-proj.ml_dataset.curated_events"
+    mock_run.assert_called_once()
+    metrics_artifact.log_metric.assert_any_call("curated_row_count", 4200.0)
+
+
+def test_stage2_bq_tabular_export_writes_spark35_microsecond_parquet(tmp_path: pathlib.Path) -> None:
+    """bq_tabular_export reads curated_bq_table, splits chronologically, and exports timestamp[us] Parquet."""
+    import pandas as pd
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from templates.preprocessing.bq_tabular_export import component as export_comp
+
+    gcp_path = tmp_path / "dev.yml"
+    gcp_path.write_text(yaml.safe_dump(_base_gcp_config().model_dump(mode="json")), encoding="utf-8")
+    gen_cfg = {
+        "general": {"model_name": "generic-spark-model", "model_inference_reference": "champion"},
+        "preprocessing": {
+            "source_bq_table": "{project_id}.{bq_dataset_id}.raw_events",
+            "timestamp_column": "event_ts",
+            "id_columns": ["entity_id"],
+            "target_column": "label",
+            "numeric_features": ["metric_a"],
+            "categorical_features": ["cat_a"],
+            "train_split": 0.70,
+            "val_split": 0.15,
+            "test_split": 0.15,
+            "export_split": "test",
+            "export_gcs_uri": "gs://{data_bucket}/spark_exports/{model_name}/test/data.parquet",
+        },
+    }
+    gen_path = tmp_path / "config.yml"
+    gen_path.write_text(yaml.safe_dump(gen_cfg), encoding="utf-8")
+
+    # Nanosecond UTC timestamps (default in pandas) MUST be coerced to microsecond precision for Spark 3.5
+    n_rows = 40
+    df = pd.DataFrame(
+        {
+            "entity_id": [f"E-{i:03d}" for i in range(n_rows)],
+            "event_ts": pd.date_range("2026-09-01", periods=n_rows, freq="h", tz="UTC").astype(
+                "datetime64[ns, UTC]"
+            ),
+            "metric_a": [float(i) for i in range(n_rows)],
+            "cat_a": ["G1" if i % 2 == 0 else "G2" for i in range(n_rows)],
+            "label": [i % 2 for i in range(n_rows)],
+        }
+    )
+
+    fake_bq_client = MagicMock()
+    fake_bq_client.query.return_value.to_dataframe.return_value = df
+
+    train_art = MagicMock(path=str(tmp_path / "train.parquet"), metadata={})
+    val_art = MagicMock(path=str(tmp_path / "val.parquet"), metadata={})
+    test_art = MagicMock(path=str(tmp_path / "test.parquet"), metadata={})
+    exported_uri_out = tmp_path / "exported_uri.txt"
+
+    uploaded_parquet_copy = tmp_path / "uploaded_copy.parquet"
+
+    def _capture_upload(local_path: str, gcs_uri: str) -> None:
+        uploaded_parquet_copy.write_bytes(pathlib.Path(local_path).read_bytes())
+        assert gcs_uri == "gs://test-proj-dev-mdk-data/spark_exports/generic-spark-model/test/data.parquet"
+
+    with (
+        patch("templates.preprocessing.bq_tabular_export.component.bigquery.Client", return_value=fake_bq_client),
+        patch("templates.preprocessing.bq_tabular_export.component.mdk.util.storage.upload", side_effect=_capture_upload),
+    ):
+        export_comp.preprocess.python_func(
+            gcp_config_filename=str(gcp_path),
+            pipeline_config_filename="unused.yml",
+            general_config_filename=str(gen_path),
+            curated_bq_table="test-proj.ml_dataset.curated_events",
+            train_dataset=train_art,
+            val_dataset=val_art,
+            test_dataset=test_art,
+            exported_dataset_uri=str(exported_uri_out),
+        )
+
+    # Confirm BQ query targeted the curated table passed from Stage 1
+    executed_sql = fake_bq_client.query.call_args.args[0]
+    assert "test-proj.ml_dataset.curated_events" in executed_sql
+    assert (
+        exported_uri_out.read_text(encoding="utf-8").strip()
+        == "gs://test-proj-dev-mdk-data/spark_exports/generic-spark-model/test/data.parquet"
+    )
+
+    # Critical Spark 3.5 guardrail: Parquet schema must store microsecond timestamps, NEVER nanoseconds
+    schema = pq.read_schema(uploaded_parquet_copy)
+    ts_field = schema.field("event_ts")
+    assert pa.types.is_timestamp(ts_field.type)
+    assert ts_field.type.unit == "us"
+    exported_df = pd.read_parquet(uploaded_parquet_copy)
+    assert len(exported_df) == 6  # 15% tail of 40 rows
+
+
+def test_stage3_dataproc_spark_kpi_pandas_math_and_central_metrics(tmp_path: pathlib.Path) -> None:
+    """Stage 3 Pandas UDF math computes grouped KPIs accurately, and KFP slot emits central_metrics event='kpi'."""
+    import py_compile
+
+    import pandas as pd
+
+    from mdk.spark.models import SparkBatchResult
+    from templates.evaluation.dataproc_spark_kpi import component as kpi_comp
+    from templates.evaluation.dataproc_spark_kpi import job as kpi_job
+
+    # 1. PySpark script hygiene & syntax
+    job_path = pathlib.Path(kpi_job.__file__)
+    py_compile.compile(str(job_path), doraise=True)
+    src = job_path.read_text(encoding="utf-8")
+    assert '.master("local' not in src
+    assert "spark.jars.packages" not in src
+    assert "print(" not in src
+
+    # 2. Pure-Pandas grouped KPI math (runs inside applyInPandas on Dataproc Serverless workers)
+    group_pdf = pd.DataFrame(
+        {
+            "dim_a": ["NORTH", "NORTH", "NORTH", "NORTH"],
+            "dim_b": ["FAST", "FAST", "FAST", "FAST"],
+            "event_ts": pd.to_datetime(
+                [
+                    "2026-09-25T00:00:00Z",
+                    "2026-09-26T00:00:00Z",
+                    "2026-09-27T00:00:00Z",
+                    "2026-09-28T00:00:00Z",
+                ]
+            ),
+            "metric_x": [10.0, 20.0, 30.0, 40.0],
+            "label": [0, 1, 1, 1],
+        }
+    )
+    out_pdf = kpi_job.compute_group_kpis(
+        group_pdf,
+        group_by_cols=["dim_a", "dim_b"],
+        numeric_kpi_cols=["metric_x"],
+        target_col="label",
+        timestamp_col="event_ts",
+        model_name="generic-spark-model",
+        run_id="pipe-kpi-1",
+        computed_at_iso="2026-11-19T15:00:00+00:00",
+    )
+    assert len(out_pdf) == 1
+    row = out_pdf.iloc[0]
+    assert row["dim_a"] == "NORTH"
+    assert row["dim_b"] == "FAST"
+    assert int(row["record_count"]) == 4
+    assert int(row["positive_count"]) == 3
+    assert pytest.approx(float(row["positive_rate"]), rel=1e-6) == 0.75
+    assert pytest.approx(float(row["metric_x_mean"]), rel=1e-6) == 25.0
+    assert pytest.approx(float(row["metric_x_p50"]), rel=1e-6) == 25.0
+    assert float(row["metric_x_p95"]) >= 38.0
+    assert row["run_id"] == "pipe-kpi-1"
+
+    # 3. KFP slot execution: submits batch, runs parameterized BQ summary query, emits central_metrics(event='kpi')
+    gcp_path = tmp_path / "dev.yml"
+    gcp_path.write_text(
+        yaml.safe_dump(_base_gcp_config("projects/test-proj/regions/us-central1/subnetworks/s").model_dump(mode="json")),
+        encoding="utf-8",
+    )
+    gen_cfg = {
+        "general": {"model_name": "generic-spark-model", "model_inference_reference": "champion"},
+        "spark": {"runtime_version": "2.3"},
+        "preprocessing": {
+            "timestamp_column": "event_ts",
+            "target_column": "label",
+            "numeric_features": ["metric_x"],
+            "categorical_features": ["dim_a", "dim_b"],
+        },
+        "spark_kpi": {
+            "input_gcs_uri": "gs://{data_bucket}/spark_exports/{model_name}/test/data.parquet",
+            "output_kpi_bq_table": "{project_id}.{bq_dataset_id}.generic_kpi_metrics",
+            "group_by_columns": ["dim_a", "dim_b"],
+            "numeric_kpi_columns": ["metric_x"],
+            "emit_central_metrics": True,
+        },
+    }
+    gen_path = tmp_path / "config.yml"
+    gen_path.write_text(yaml.safe_dump(gen_cfg), encoding="utf-8")
+
+    kpi_art = MagicMock(metadata={})
+    kpi_metrics = MagicMock(metadata={})
+
+    fake_result = SparkBatchResult(
+        batch_id="mdk-spark-kpi-1",
+        batch_resource_name="projects/test-proj/locations/us-central1/batches/mdk-spark-kpi-1",
+        state="SUCCEEDED",
+        staged_script_uri="gs://test-proj-dev-mdk-data/spark_jobs/job-kpi.py",
+        console_url="https://console.cloud.google.com/dataproc/batches/us-central1/mdk-spark-kpi-1/monitoring?project=test-proj",
+    )
+    fake_bq_client = MagicMock()
+    summary_row = {
+        "group_count": 6,
+        "total_records": 900,
+        "total_positives": 270,
+        "overall_positive_rate": 0.30,
+    }
+    fake_bq_client.query.return_value.result.return_value = [summary_row]
+
+    with (
+        patch("templates.evaluation.dataproc_spark_kpi.component.run_pyspark_batch", return_value=fake_result),
+        patch("templates.evaluation.dataproc_spark_kpi.component.bigquery.Client", return_value=fake_bq_client),
+        patch("templates.evaluation.dataproc_spark_kpi.component.mdk.util.central_metrics.emit_central_metric") as mock_emit,
+    ):
+        kpi_comp.spark_kpi.python_func(
+            gcp_config_filename=str(gcp_path),
+            pipeline_config_filename="unused.yml",
+            general_config_filename=str(gen_path),
+            pipeline_job_name="pipe-kpi-1",
+            kpi_table_artifact=kpi_art,
+            kpi_metrics=kpi_metrics,
+        )
+
+    assert kpi_art.uri == "bq://test-proj.ml_dataset.generic_kpi_metrics"
+    kpi_metrics.log_metric.assert_any_call("group_count", 6.0)
+    kpi_metrics.log_metric.assert_any_call("total_records", 900.0)
+    # Parameterized query check
+    q_cfg = fake_bq_client.query.call_args.kwargs["job_config"]
+    assert any(p.name == "run_id" and p.value == "pipe-kpi-1" for p in q_cfg.query_parameters)
+    mock_emit.assert_called_once()
+    assert mock_emit.call_args.kwargs["event"] == "kpi"
+    assert mock_emit.call_args.kwargs["model_name"] == "generic-spark-model"
+
+
+def test_stage1_and_stage3_pyspark_job_entrypoints_with_mocked_pyspark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercises run_curation_job and run_kpi_job end-to-end against mocked pyspark.sql modules."""
+    import datetime as dt
+    import json
+    import sys
+    import types
+
+    from templates.evaluation.dataproc_spark_kpi import job as kpi_job
+    from templates.preprocessing.dataproc_spark_curate import job as curate_job
+
+    # Build lightweight fake pyspark.sql modules to verify Spark read/transform/write wiring offline
+    class _FakeColumn:
+        def isNotNull(self):
+            return self
+
+        def desc(self):
+            return self
+
+        def alias(self, _name: str):
+            return self
+
+        def __and__(self, _other):
+            return self
+
+        def __ge__(self, _other):
+            return self
+
+        def __le__(self, _other):
+            return self
+
+        def __eq__(self, _other):  # type: ignore[override]
+            return self
+
+    fake_writer = MagicMock()
+    fake_writer.format.return_value = fake_writer
+    fake_writer.option.return_value = fake_writer
+    fake_writer.mode.return_value = fake_writer
+
+    fake_df = MagicMock()
+    fake_df.count.return_value = 100
+    fake_df.filter.return_value = fake_df
+    fake_df.withColumn.return_value = fake_df
+    fake_df.drop.return_value = fake_df
+    fake_df.select.return_value = fake_df
+    fake_df.agg.return_value.first.return_value = {"max_ts": dt.datetime(2026, 10, 1, tzinfo=dt.timezone.utc)}
+    fake_df.groupBy.return_value.applyInPandas.return_value = fake_df
+    fake_df.write = fake_writer
+
+    fake_reader = MagicMock()
+    fake_reader.format.return_value = fake_reader
+    fake_reader.option.return_value = fake_reader
+    fake_reader.load.return_value = fake_df
+    fake_reader.parquet.return_value = fake_df
+
+    fake_spark = MagicMock()
+    fake_spark.read = fake_reader
+
+    fake_builder = MagicMock()
+    fake_builder.appName.return_value = fake_builder
+    fake_builder.getOrCreate.return_value = fake_spark
+
+    fake_spark_session = MagicMock()
+    fake_spark_session.builder = fake_builder
+
+    fake_window = MagicMock()
+    fake_window.partitionBy.return_value.orderBy.return_value = MagicMock()
+
+    fake_functions = types.ModuleType("pyspark.sql.functions")
+    fake_functions.col = lambda _name: _FakeColumn()  # type: ignore[attr-defined]
+    fake_functions.lit = lambda _val: _FakeColumn()  # type: ignore[attr-defined]
+    fake_functions.row_number = lambda: MagicMock(over=lambda _w: _FakeColumn())  # type: ignore[attr-defined]
+    fake_functions.max = lambda _c: _FakeColumn()  # type: ignore[attr-defined]
+
+    fake_types = types.ModuleType("pyspark.sql.types")
+    fake_types.StringType = lambda: "string"  # type: ignore[attr-defined]
+    fake_types.TimestampType = lambda: "timestamp"  # type: ignore[attr-defined]
+    fake_types.LongType = lambda: "long"  # type: ignore[attr-defined]
+    fake_types.DoubleType = lambda: "double"  # type: ignore[attr-defined]
+    fake_types.StructField = lambda name, dtype, nullable=True: (name, dtype, nullable)  # type: ignore[attr-defined]
+    fake_types.StructType = lambda fields: list(fields)  # type: ignore[attr-defined]
+
+    fake_sql = types.ModuleType("pyspark.sql")
+    fake_sql.SparkSession = fake_spark_session  # type: ignore[attr-defined]
+    fake_sql.Window = fake_window  # type: ignore[attr-defined]
+    fake_sql.functions = fake_functions  # type: ignore[attr-defined]
+    fake_sql.types = fake_types  # type: ignore[attr-defined]
+
+    fake_pyspark = types.ModuleType("pyspark")
+    fake_pyspark.sql = fake_sql  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "pyspark", fake_pyspark)
+    monkeypatch.setitem(sys.modules, "pyspark.sql", fake_sql)
+    monkeypatch.setitem(sys.modules, "pyspark.sql.functions", fake_functions)
+    monkeypatch.setitem(sys.modules, "pyspark.sql.types", fake_types)
+
+    assert (
+        curate_job.main(
+            [
+                "--source-table",
+                "proj.ds.raw",
+                "--curated-table",
+                "proj.ds.curated",
+                "--timestamp-column",
+                "event_ts",
+                "--target-column",
+                "label",
+                "--id-columns-json",
+                json.dumps(["entity_id"]),
+                "--numeric-filters-json",
+                json.dumps({"metric_a": {"min": 0.0, "max": 50.0}}),
+                "--deduplicate",
+                "true",
+                "--lookback-days",
+                "14",
+                "--max-rows-per-class",
+                "500",
+            ]
+        )
+        == 0
+    )
+    fake_writer.option.assert_any_call("writeMethod", "direct")
+    fake_writer.mode.assert_any_call("overwrite")
+    fake_spark.stop.assert_called()
+
+    fake_writer.reset_mock()
+    fake_spark.stop.reset_mock()
+
+    assert (
+        kpi_job.main(
+            [
+                "--input-gcs-uri",
+                "gs://bucket/exports/test.parquet",
+                "--output-kpi-table",
+                "proj.ds.kpi_metrics",
+                "--group-by-columns-json",
+                json.dumps(["dim_a", "dim_b"]),
+                "--numeric-kpi-columns-json",
+                json.dumps(["metric_x"]),
+                "--target-column",
+                "label",
+                "--timestamp-column",
+                "event_ts",
+                "--model-name",
+                "generic-model",
+                "--run-id",
+                "run-99",
+            ]
+        )
+        == 0
+    )
+    fake_reader.parquet.assert_called_once_with("gs://bucket/exports/test.parquet")
+    fake_df.groupBy.assert_called_once_with("dim_a", "dim_b")
+    fake_writer.option.assert_any_call("writeMethod", "direct")
+    fake_writer.mode.assert_any_call("append")
+    fake_spark.stop.assert_called_once()
+
+
