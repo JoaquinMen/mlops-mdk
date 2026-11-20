@@ -1,0 +1,83 @@
+# Default `config.yml` for models bound to `spark_online_pipeline` + `spark_kpi_pipeline`.
+# Replace every TODO before `mdk run` (`mdk validate` checks slot contracts, not your data).
+general:
+  model_name: ${model_name_kebab}-predictor
+  model_inference_reference: champion
+
+spark:
+  runtime_version: "2.3"
+  ttl_seconds: 1800
+  subnetwork_uri: null
+  properties:
+    spark.driver.cores: "4"
+    spark.executor.cores: "4"
+    spark.dynamicAllocation.initialExecutors: "2"
+    spark.dynamicAllocation.maxExecutors: "4"
+
+spark_preprocessing:
+  raw_source_bq_table: "{project_id}.{bq_dataset_id}.TODO_raw_training_table"
+  curated_bq_table: "{project_id}.{bq_dataset_id}.${model_name}_curated"
+  batch_id_prefix: "mdk-spark-curate"
+  deduplicate: true
+  lookback_days: null
+  max_rows_per_class: null
+  numeric_filters: {}
+
+preprocessing:
+  source_bq_table: "{project_id}.{bq_dataset_id}.TODO_raw_training_table"
+  timestamp_column: TODO_timestamp_column
+  id_columns: []
+  target_column: TODO_target_column
+  numeric_features: []
+  categorical_features: []
+  train_split: 0.70
+  val_split: 0.15
+  test_split: 0.15
+  export_split: test
+  export_gcs_uri: "gs://{data_bucket}/spark_exports/${model_name}/test/data.parquet"
+
+training:
+  model_filename: model.joblib
+  hyperparameters: {}
+
+evaluation:
+  primary_metric: roc_auc
+  higher_is_better: true
+  min_threshold: 0.70
+  min_improvement_delta: 0.005
+
+model_registry:
+  serving_container_image_uri: tabular-serving:latest
+  serving_container_ports:
+    - 8080
+  model_version_aliases:
+    - champion
+
+deployment:
+  endpoint_name: ${model_name_kebab}-endpoint
+  machine_type: n1-standard-2
+  min_replica_count: 1
+  max_replica_count: 1
+  is_primary_deployment: true
+
+spark_kpi:
+  input_gcs_uri: "gs://{data_bucket}/spark_exports/${model_name}/test/data.parquet"
+  output_kpi_bq_table: "{project_id}.{bq_dataset_id}.${model_name}_kpi_metrics"
+  batch_id_prefix: "mdk-spark-kpi"
+  group_by_columns:
+    - TODO_group_column
+  numeric_kpi_columns: []
+  emit_central_metrics: true
+
+# Continuous Training schedules intentionally disabled (on-demand execution).
+schedules:
+  ${model_name}_train: null
+  ${model_name}_kpi: null
+
+additional_pipeline_labels:
+  ${model_name}_train:
+    lifecycle: spark-train-online
+    ct_enabled: "false"
+  ${model_name}_kpi:
+    lifecycle: spark-kpi
+    ct_enabled: "false"

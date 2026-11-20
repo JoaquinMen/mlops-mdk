@@ -379,6 +379,42 @@ def _clone_from_existing_model(
                 gen_subs.append(_replace_value_sub("output_uri", old_out_uri, new_out_uri))
                 renamed.append(("Batch Output Table", old_out_uri, new_out_uri))
 
+        # Re-root model-scoped BigQuery output tables (e.g., curated or KPI tables)
+        bq_table_fields = (
+            (("spark_preprocessing",), "curated_bq_table", "Spark Curated Table"),
+            (("spark_kpi",), "output_kpi_bq_table", "Spark KPI Table"),
+        )
+        for section_path, field, label in bq_table_fields:
+            section = _get_section(gen_cfg, *section_path)
+            old_bq = section.get(field) if section is not None else None
+            if section is not None and isinstance(old_bq, str) and "." in old_bq:
+                prefix, old_table = old_bq.rsplit(".", maxsplit=1)
+                new_table = rebase(old_table, "_")
+                if new_table != old_table:
+                    new_bq = f"{prefix}.{new_table}"
+                    section[field] = new_bq
+                    gen_subs.append(_replace_value_sub(field, old_bq, new_bq))
+                    renamed.append((label, old_bq, new_bq))
+
+        # Re-root model-scoped GCS export/input paths when they embed the source model slug
+        gcs_uri_fields = (
+            (("preprocessing",), "export_gcs_uri", "Preprocess Export GCS URI"),
+            (("spark_kpi",), "input_gcs_uri", "Spark KPI Input GCS URI"),
+        )
+        for section_path, field, label in gcs_uri_fields:
+            section = _get_section(gen_cfg, *section_path)
+            old_uri = section.get(field) if section is not None else None
+            if (
+                section is not None
+                and isinstance(old_uri, str)
+                and old_uri.startswith("gs://")
+                and f"/{from_model}/" in old_uri
+            ):
+                new_uri = old_uri.replace(f"/{from_model}/", f"/{model_name}/")
+                section[field] = new_uri
+                gen_subs.append(_replace_value_sub(field, old_uri, new_uri))
+                renamed.append((label, old_uri, new_uri))
+
         (model_dir / "config" / "config.yml").write_text(
             _patch_yaml_text(gen_text, gen_subs, gen_cfg), encoding="utf-8"
         )

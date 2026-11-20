@@ -86,3 +86,15 @@ variable "feature_store_config" {
   })
   default = {}
 }
+
+variable "spark_subnetwork_uri" {
+  description = "Optional pre-existing Private Google Access subnetwork URI for Dataproc Serverless batches. When empty, Terraform provisions a dedicated PGA-enabled subnet."
+  type        = string
+  default     = ""
+}
+
+variable "spark_subnet_cidr" {
+  description = "CIDR block for the Terraform-managed Dataproc Serverless subnet (/20 provides 4,094 IPs for autoscaling batches)."
+  type        = string
+  default     = "10.200.0.0/20"
+}

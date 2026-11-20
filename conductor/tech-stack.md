@@ -8,7 +8,7 @@
 - **MDK-Lightweight (`src/mdk/`)**: Vendored and extended SDK & CLI (`mdk`). Pure deterministic MLOps (zero Agent Development Kit / ADK dependencies).
 - **Orchestration**: Kubeflow Pipelines SDK (`kfp>=2.13.0`) running on **Vertex AI Pipelines**.
 - **ML & Tabular Processing**: `scikit-learn>=1.5.0`, `xgboost>=2.1.0,<3.1.0`, `pandas>=2.2.0`, `pyarrow>=16.0.0`, `joblib>=1.4.0`, `numpy>=1.26.0`.
-- **Google Cloud SDKs**: `google-cloud-aiplatform>=1.101.0`, `google-cloud-bigquery>=3.25.0`, `google-cloud-storage>=2.18.0`, `google-auth>=2.35.0`, `db-dtypes>=1.3.0`, `pandas-gbq>=0.24.0`.
+- **Google Cloud SDKs**: `google-cloud-aiplatform>=1.101.0`, `google-cloud-bigquery>=3.25.0`, `google-cloud-dataproc>=5.18.0` (Dataproc Serverless Runtime `2.3`, Spark 3.5 / Python 3.11 with pre-bundled `spark-bigquery`, `pandas`, `pyarrow`), `google-cloud-storage>=2.18.0`, `google-auth>=2.35.0`, `db-dtypes>=1.3.0`, `pandas-gbq>=0.24.0`.
 
 ## Serving & Event-Driven Services
 - **Online Model Serving (`templates/images/serving/`)**: Custom FastAPI (`fastapi>=0.115.0`, `uvicorn>=0.32.0`) prediction container (`tabular-serving`) accepting named feature JSON dictionaries (`{"instances": [{...}]}`), converting to `pandas.DataFrame`, and invoking `Pipeline.predict_proba()` so feature names align 1-to-1 with Vertex AI Model Monitoring v2 schemas.

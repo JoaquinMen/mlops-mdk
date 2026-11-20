@@ -62,3 +62,8 @@ output "feature_online_store_name" {
   description = "Optional Vertex AI Feature Online Store name (null when disabled)."
   value       = try(google_vertex_ai_feature_online_store.mdk_online_store[0].name, null)
 }
+
+output "spark_subnetwork_uri" {
+  description = "Private Google Access VPC subnetwork URI for Dataproc Serverless batches."
+  value       = local.effective_spark_subnetwork_uri
+}

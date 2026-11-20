@@ -74,11 +74,14 @@ resource "google_project_iam_member" "pipeline_sa_project_roles" {
     "roles/aiplatform.user",
     "roles/bigquery.dataEditor",
     "roles/bigquery.jobUser",
+    "roles/bigquery.readSessionUser",
     "roles/artifactregistry.reader",
     "roles/artifactregistry.writer",
     "roles/cloudbuild.builds.editor",
     "roles/datalineage.admin",
     "roles/dataplex.metadataReader",
+    "roles/dataproc.editor",
+    "roles/dataproc.worker",
     "roles/iam.serviceAccountUser",
     "roles/logging.logWriter",
     "roles/serviceusage.serviceUsageConsumer",
@@ -163,5 +166,6 @@ resource "google_storage_bucket_object" "cloud_resources_manifest" {
     bigquery_dataset_id          = google_bigquery_dataset.ml_dataset.dataset_id
     retrain_notification_channel = google_monitoring_notification_channel.retrain_alerts.name
     ct_submission_service_uri    = google_cloud_run_v2_service.ct_submission_service.uri
+    spark_subnetwork_uri         = local.effective_spark_subnetwork_uri
   })
 }

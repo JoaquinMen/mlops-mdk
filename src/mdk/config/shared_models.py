@@ -65,6 +65,10 @@ class GCPConfig(BaseModel):
         None,
         description="Optional Cloud Monitoring notification channel resource name for CT drift alerts.",
     )
+    spark_subnetwork_uri: Optional[str] = Field(
+        None,
+        description="Optional Private Google Access VPC subnetwork URI for Dataproc Serverless batches.",
+    )
 
     @classmethod
     def from_yaml_file(

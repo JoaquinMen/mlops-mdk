@@ -1,0 +1,64 @@
+lite: true
+
+images:
+  standard:
+    artifact: standard:latest
+    build_config_dir: templates/images/standard
+    component_image: true
+  serving:
+    artifact: tabular-serving:latest
+    build_config_dir: templates/images/serving
+
+pipelines:
+  shipment_delay_spark_train:
+    description: Stage 1 Dataproc Serverless curation, GCS Parquet export, XGBoost training, Champion/Challenger gate & online endpoint deploy
+    function: pipeline
+    module_path: templates/pipelines/spark_online_pipeline/pipeline.py
+
+  shipment_delay_spark_kpi:
+    description: Decoupled Stage 3 Dataproc Serverless applyInPandas KPI table append & central metrics emission
+    function: pipeline
+    module_path: templates/pipelines/spark_kpi_pipeline/pipeline.py
+
+components:
+  spark_preprocess:
+    function: spark_preprocess
+    module_path: templates/preprocessing/dataproc_spark_curate/component.py
+    image_artifact: standard:latest
+    cpu: "1"
+    mem: 4G
+
+  preprocess:
+    function: preprocess
+    module_path: templates/preprocessing/bq_tabular_export/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 8G
+
+  train:
+    function: train
+    module_path: templates/training/xgboost_sklearn/component.py
+    image_artifact: standard:latest
+    cpu: "4"
+    mem: 16G
+
+  evaluate:
+    function: evaluate
+    module_path: templates/evaluation/champion_challenger/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 8G
+
+  serve:
+    function: serve
+    module_path: templates/serving/vertex_online_endpoint/component.py
+    image_artifact: standard:latest
+    cpu: "2"
+    mem: 4G
+
+  spark_kpi:
+    function: spark_kpi
+    module_path: templates/evaluation/dataproc_spark_kpi/component.py
+    image_artifact: standard:latest
+    cpu: "1"
+    mem: 4G
