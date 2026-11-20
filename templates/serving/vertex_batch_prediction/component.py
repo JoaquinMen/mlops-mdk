@@ -7,6 +7,7 @@ from kfp import dsl
 from kfp.dsl import Artifact, Output, OutputPath
 
 import mdk.model.batch
+import mdk.util.central_metrics
 import mdk.util.framework
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,22 @@ def batch_predict(
     should_monitor = bool(app_cfg.batch_prediction.run_monitoring)
     with open(run_monitoring, "w", encoding="utf-8") as fout:
         fout.write("true" if should_monitor else "false")
+
+    mdk.util.central_metrics.emit_central_metric(
+        project_id=app_cfg.gcp.project_id,
+        environment=app_cfg.gcp.deployment_environment,
+        model_name=app_cfg.batch_prediction.model_reference_config.model_name,
+        event="batch_prediction",
+        batch_job_resource_name=result.batch_job_resource_name,
+        model_resource_name=result.model_resource_name,
+        model_version_id=result.model_version_id,
+        batch_window_id=result.batch_window_id,
+        window_date=result.window_date,
+        rows_written=result.rows_written,
+        error_rate=result.error_rate,
+        output_uri=result.canonical_output_uri,
+        inference_type="batch",
+    )
 
     logger.info(
         "Completed batch_predict | job=%s | canonical_uri=%s | rows=%d | run_monitoring=%s",
