@@ -1,0 +1,138 @@
+name: BQML MLOps Level 2 CI/CD & WIF Verification
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "recipes/bqml_mlops_level2/**"
+      - ".github/workflows/bqml_mlops_level2.yml"
+  push:
+    branches: [main, "feat/bqml-mlops-level2"]
+    paths:
+      - "recipes/bqml_mlops_level2/**"
+      - ".github/workflows/bqml_mlops_level2.yml"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Lifecycle operation to run via WIF"
+        required: true
+        default: "e2e-smoke"
+        type: choice
+        options:
+          - e2e-smoke
+          - deploy
+          - train
+          - monitor
+          - schedule
+          - export
+          - status
+      config_file:
+        description: "Config YAML inside recipes/bqml_mlops_level2/"
+        required: true
+        default: "config.fedex_mlops_dev.yaml"
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  ci-validate:
+    name: Offline Unit Tests & Template Validation
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: recipes/bqml_mlops_level2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install recipe dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Run unit tests
+        run: pytest -v tests/
+
+      - name: Validate customer-default and dev configs offline
+        run: |
+          python bqml_recipe.py --config config.yaml validate
+          python bqml_recipe.py --config config.fedex_mlops_dev.yaml validate
+
+  cd-wif-verify:
+    name: Live GCP Verification via Keyless WIF
+    needs: ci-validate
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: recipes/bqml_mlops_level2
+    env:
+      CFG: ${{ inputs.config_file || 'config.fedex_mlops_dev.yaml' }}
+      ACT: ${{ inputs.action || 'e2e-smoke' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER || 'projects/721087920797/locations/global/workloadIdentityPools/github-actions-dev-pool/providers/github-oidc' }}
+          service_account: ${{ vars.GCP_DEPLOYER_SERVICE_ACCOUNT || 'mdk-pipeline-dev-sa@fedex-mlops.iam.gserviceaccount.com' }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Verify WIF identity
+        run: gcloud auth list
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install recipe dependencies
+        run: pip install -e .
+
+      - name: Execute BQML Level 2 lifecycle via WIF
+        run: |
+          set -euo pipefail
+          if [ "${ACT}" = "e2e-smoke" ]; then
+            python bqml_recipe.py --config "${CFG}" seed-demo --rows 2500
+            python bqml_recipe.py --config "${CFG}" deploy
+            python bqml_recipe.py --config "${CFG}" validate --dry-run
+            python bqml_recipe.py --config "${CFG}" train --trigger-source GHA_WIF_SMOKE
+            EXP_OUT=$(python bqml_recipe.py --config "${CFG}" export)
+            echo "${EXP_OUT}"
+            GCS_URI=$(echo "${EXP_OUT}" | sed -n 's/.*-> `\(gs:\/\/[^`]*\)`.*/\1/p' | head -n 1)
+            echo "Exported GCS_URI=${GCS_URI}"
+            python bqml_recipe.py --config "${CFG}" import --gcs-uri "${GCS_URI}" --verify-parity
+            python bqml_recipe.py --config "${CFG}" predict
+            python bqml_recipe.py --config "${CFG}" monitor --serving-table serving_current
+            # Allow the 45s idempotency cooldown guard to clear before proving drift-triggered CT
+            sleep 30
+            python bqml_recipe.py --config "${CFG}" monitor --serving-table serving_current_drifted
+            # Test BigQuery Data Transfer Service scheduling if API is enabled on target project
+            if python bqml_recipe.py --config "${CFG}" schedule --disable; then
+              echo "[OK] BigQuery Data Transfer Service schedules synced and paused cleanly."
+            else
+              echo "[WARN] Skipping DTS schedule sync (enable bigquerydatatransfer.googleapis.com and grant roles/iam.serviceAccountTokenCreator to the DTS service agent)."
+            fi
+            {
+              echo "## BQML MLOps Level 2 WIF Smoke Test Summary"
+              echo '```text'
+              python bqml_recipe.py --config "${CFG}" status
+              echo '```'
+            } | tee -a "${GITHUB_STEP_SUMMARY}"
+          else
+            python bqml_recipe.py --config "${CFG}" deploy
+            python bqml_recipe.py --config "${CFG}" validate --dry-run
+            if [ "${ACT}" != "deploy" ]; then
+              python bqml_recipe.py --config "${CFG}" "${ACT}"
+            fi
+            python bqml_recipe.py --config "${CFG}" status
+          fi
