@@ -272,7 +272,7 @@ FROM ML.PREDICT(
 
 
 def resolve_credentials(project_id: str, gcloud_account: str | None = None):
-  """Resolve GCP credentials via ADC or explicit gcloud account token."""
+  """Resolve GCP credentials via ADC (including WIF) or explicit gcloud account token."""
   acct = gcloud_account or os.environ.get("BQML_GCLOUD_ACCOUNT")
   if acct:
     tok = subprocess.check_output(
@@ -280,7 +280,11 @@ def resolve_credentials(project_id: str, gcloud_account: str | None = None):
         text=True,
     ).strip()
     return oauth2_credentials.Credentials(token=tok, quota_project_id=project_id)
-  creds, _ = google.auth.default(quota_project_id=project_id)
+  # Do not inject quota_project_id onto default ADC: under Workload Identity Federation
+  # (external_account), adding X-Goog-User-Project to the outer iamcredentials exchange
+  # fails with 403 USER_PROJECT_DENIED because the federated principalSet does not hold
+  # roles/serviceusage.serviceUsageConsumer (the impersonated service account does).
+  creds, _ = google.auth.default()
   return creds
 
 

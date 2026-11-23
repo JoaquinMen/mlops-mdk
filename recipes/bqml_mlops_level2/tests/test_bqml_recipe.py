@@ -136,3 +136,18 @@ def test_dts_update_transfer_config_request_marshals_field_mask():
   assert list(req.update_mask.paths) == ["params", "schedule", "disabled", "schedule_options"]
 
 
+def test_resolve_credentials_omits_quota_project_id_for_wif(monkeypatch):
+  called = {}
+
+  def fake_default(**kwargs):
+    called.update(kwargs)
+    return ("fake-creds", "fedex-mlops")
+
+  monkeypatch.delenv("BQML_GCLOUD_ACCOUNT", raising=False)
+  monkeypatch.setattr(bqml_recipe.google.auth, "default", fake_default)
+  creds = bqml_recipe.resolve_credentials("fedex-mlops")
+  assert creds == "fake-creds"
+  assert "quota_project_id" not in called
+
+
+
