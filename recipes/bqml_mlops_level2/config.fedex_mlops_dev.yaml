@@ -1,0 +1,72 @@
+# FedEx MDK Dev Project Config (`fedex-mlops`, us-central1)
+# Isolated datasets (`bqml_mlops_demo_build` / `bqml_mlops_demo_live`) and GCS prefix
+# (`bqml-mlops-level2`) so BQ-native MLOps runs never collide with Vertex KFP models.
+
+environment:
+  project_id: "fedex-mlops"
+  location: "us-central1"
+  dataset_id: "bqml_mlops_demo_build"
+  import_target_dataset_id: "bqml_mlops_demo_live"
+  gcs_artifact_bucket: "fedex-mlops-dev-mdk-data"
+  gcs_export_prefix: "bqml-mlops-level2"
+  service_account_email: "mdk-pipeline-dev-sa@fedex-mlops.iam.gserviceaccount.com"
+
+data:
+  raw_table: "shipments_raw"
+  feature_view: "vw_shipment_features"
+  serving_table: "serving_current"
+  baseline_serving_table: "serving_baseline"
+  predictions_table: "predictions_batch"
+  id_column: "shipment_id"
+  target_column: "is_delayed"
+  split_column: "split_group"
+  feature_columns:
+    - "service_tier"
+    - "origin_hub"
+    - "distance_miles"
+    - "weight_lbs"
+    - "weather_severity_idx"
+    - "hub_utilization_ratio"
+    - "miles_per_lb"
+    - "congestion_weather_interaction"
+  feature_select_sql: |
+    SELECT
+      shipment_id,
+      event_ts,
+      split_group,
+      is_delayed,
+      service_tier,
+      origin_hub,
+      CAST(distance_miles AS FLOAT64) AS distance_miles,
+      CAST(weight_lbs AS FLOAT64) AS weight_lbs,
+      CAST(weather_severity_idx AS FLOAT64) AS weather_severity_idx,
+      CAST(hub_utilization_ratio AS FLOAT64) AS hub_utilization_ratio,
+      ROUND(SAFE_DIVIDE(distance_miles, NULLIF(weight_lbs, 0)), 4) AS miles_per_lb,
+      ROUND(CAST(weather_severity_idx AS FLOAT64) * hub_utilization_ratio, 4) AS congestion_weather_interaction
+    FROM `{project_id}.{dataset_id}.{raw_table}`
+
+model:
+  name: "shipment_delay_bqml"
+  vertex_model_id: "bqml_shipment_delay_demo"
+  model_type: "LOGISTIC_REG"
+  task_type: "classification"
+  hyperparameters:
+    AUTO_CLASS_WEIGHTS: true
+    L2_REG: 0.1
+    MAX_ITERATIONS: 25
+
+evaluation_gate:
+  primary_metric: "roc_auc"
+  higher_is_better: true
+  min_absolute_threshold: 0.85
+  min_delta_vs_champion: -0.002
+  auto_export_on_promote: true
+
+monitoring:
+  skew_threshold: 0.30
+  drift_threshold: 0.30
+  min_anomalous_features_to_retrain: 1
+
+schedules:
+  scheduled_training_cron: "every monday 06:00"
+  continuous_monitoring_cron: "every 6 hours"

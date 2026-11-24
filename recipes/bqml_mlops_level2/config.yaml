@@ -1,0 +1,79 @@
+# FedEx AI Foundations: Plug-and-Play BQ-Native MLOps Level 2 Recipe Config
+# Edit the 5 environment fields under `environment:` and the schema fields under
+# `data:` to plug in any tabular classification or regression workload.
+
+environment:
+  project_id: "your-aif-workspace-project"
+  location: "us-east4"  # FedEx primary US regional boundary (never global)
+  dataset_id: "aif_bqml_build"
+  import_target_dataset_id: "aif_bqml_live"
+  gcs_artifact_bucket: "your-aif-bqml-artifacts-us-east4"
+  gcs_export_prefix: "bqml-artifacts"
+  # Dedicated workload identity for unattended Scheduled & Continuous Training
+  service_account_email: "bqml-mlops-runner@your-aif-workspace-project.iam.gserviceaccount.com"
+
+data:
+  raw_table: "shipments_raw"
+  feature_view: "vw_shipment_features"
+  serving_table: "serving_current"
+  baseline_serving_table: "serving_baseline"
+  predictions_table: "predictions_batch"
+  id_column: "shipment_id"
+  target_column: "is_delayed"
+  split_column: "split_group"   # Expected values: 'TRAIN', 'EVAL'
+  feature_columns:
+    - "service_tier"
+    - "origin_hub"
+    - "distance_miles"
+    - "weight_lbs"
+    - "weather_severity_idx"
+    - "hub_utilization_ratio"
+    - "miles_per_lb"
+    - "congestion_weather_interaction"
+  # Deterministic SQL feature transformations live in a versioned SQL View rather
+  # than a column-renaming TRANSFORM() block so exported SavedModel / XGBoost
+  # artifacts remain 1-step re-importable into BigQuery ML with zero column skew.
+  feature_select_sql: |
+    SELECT
+      shipment_id,
+      event_ts,
+      split_group,
+      is_delayed,
+      service_tier,
+      origin_hub,
+      CAST(distance_miles AS FLOAT64) AS distance_miles,
+      CAST(weight_lbs AS FLOAT64) AS weight_lbs,
+      CAST(weather_severity_idx AS FLOAT64) AS weather_severity_idx,
+      CAST(hub_utilization_ratio AS FLOAT64) AS hub_utilization_ratio,
+      ROUND(SAFE_DIVIDE(distance_miles, NULLIF(weight_lbs, 0)), 4) AS miles_per_lb,
+      ROUND(CAST(weather_severity_idx AS FLOAT64) * hub_utilization_ratio, 4) AS congestion_weather_interaction
+    FROM `{project_id}.{dataset_id}.{raw_table}`
+
+model:
+  name: "shipment_delay_classifier"
+  vertex_model_id: "aif_shipment_delay_bqml"
+  # Tested end-to-end:
+  #   - LOGISTIC_REG (slot-native ~20s training, exports TensorFlow SavedModel)
+  #   - BOOSTED_TREE_CLASSIFIER (managed container ~2.4m training, exports XGBoost Booster)
+  model_type: "LOGISTIC_REG"
+  task_type: "classification"
+  hyperparameters:
+    AUTO_CLASS_WEIGHTS: true
+    L2_REG: 0.1
+    MAX_ITERATIONS: 25
+
+evaluation_gate:
+  primary_metric: "roc_auc"        # roc_auc | f1_score | accuracy | precision | recall
+  higher_is_better: true
+  min_absolute_threshold: 0.85     # Hard quality floor before any promotion
+  min_delta_vs_champion: -0.002    # Noise tolerance vs incumbent Champion on holdout EVAL split
+  auto_export_on_promote: true     # Automatically EXPORT MODEL to GCS whenever Champion promotes
+
+monitoring:
+  skew_threshold: 0.30             # Jensen-Shannon divergence / L-inf threshold vs training stats
+  drift_threshold: 0.30            # Threshold comparing current serving window vs baseline window
+  min_anomalous_features_to_retrain: 1
+
+schedules:
+  scheduled_training_cron: "every monday 06:00"
+  continuous_monitoring_cron: "every 6 hours"

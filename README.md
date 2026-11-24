@@ -4,9 +4,31 @@ A client-extensible, model-agnostic MLOps framework built on Google Cloud's [MLO
 
 Data science and ML engineering teams onboard new models using **declarative YAML only (`models/<model_name>/`)**—zero code duplication—while composing reusable building blocks across **5 standardized slots** (`preprocess`, `train`, `evaluate`, `serve`, `monitor`) inside a **single canonical Kubeflow Pipeline** (`templates/pipelines/e2e_ct_pipeline/pipeline.py`).
 
+For pure SQL and BigQuery ML workloads that do not require containers or Vertex AI Pipelines, the repository also includes a standalone SQL-first companion track under `recipes/` (starting with [`recipes/bqml_mlops_level2/`](./recipes/bqml_mlops_level2/README.md)).
+
+## Choosing a Track
+
+This repository supports two distinct MLOps deployment tracks. Pick the track that matches your runtime, team persona, and governance requirements:
+
+| Dimension | MDK Track (`models/` + `templates/`) | Standalone BQML Recipe (`recipes/bqml_mlops_level2/`) |
+| :--- | :--- | :--- |
+| **Best suited for** | Custom Python, scikit-learn, XGBoost, PyTorch, or Spark workloads; online endpoints, managed batch jobs, Feature Store, and multi-step DAGs | Tabular BigQuery ML models owned by SQL or analytics teams where data, training, evaluation, and batch scoring remain in BigQuery |
+| **Execution plane** | Vertex AI Pipelines (KFP v2) + Cloud Build containers (`@sha256` pinned) + Vertex Endpoints / Batch / Dataproc Serverless | BigQuery ML + BigQuery Stored Procedures + BigQuery Data Transfer Service (Scheduled Queries); zero containers and no Cloud Scheduler |
+| **CLI and packaging** | Root `uv` workspace and `mdk` CLI (`init`, `validate`, `infra`, `run`, `rm`) | Self-contained `recipes/bqml_mlops_level2/pyproject.toml` and `python bqml_recipe.py` CLI |
+| **Infrastructure and state** | Provisioned by Terraform (`infra/terraform-lite/`) with bindings exported to `models/<name>/state/<env>.yml` | Configured directly in recipe YAML (`config.yaml` / `config.fedex_mlops_dev.yaml`); BigQuery datasets are created imperatively outside `mdk infra` |
+| **Registry and lineage** | Vertex AI Model Registry (`@champion` / `@challenger`), Vertex ML Metadata (MLMD), Evaluations tab, and GCS `model_card.json` | Vertex AI Model Registry sync (`MODEL_REGISTRY = 'VERTEX_AI'`), signed GCS export manifests, and BigQuery audit tables (`mlops_training_runs`, `mlops_monitoring_runs`, `mlops_artifact_exports`) |
+| **Central observability** | Emits structured `aif.mlops.metrics` Cloud Logging events (`src/mdk/util/central_metrics.py`) for the central hub | Logs to recipe-local BigQuery audit tables only; does not emit `aif.mlops.metrics` or Vertex MLMD lineage |
+| **CI/CD guardrails** | `.github/workflows/validate_templates.yml` (Ruff, Mypy, AST `SLOT_CONTRACTS` checks, >80% unit test coverage) | `.github/workflows/bqml_mlops_level2.yml` (recipe unit tests, SQL template validation, and WIF smoke test) |
+
+### Decision Guidelines
+
+* **Default to MDK (`models/` + `templates/`)** when you build Python or Spark models, serve online endpoints, rely on Vertex AI Feature Store governance, or need unified Terraform lifecycle management (`mdk infra up` / `destroy`), Vertex ML Metadata, and central `aif.mlops.metrics` observability.
+* **Choose a Standalone Recipe (`recipes/bqml_mlops_level2/`)** when training and batch scoring run natively in BigQuery ML, avoiding Docker build and KFP container startup latency matters, or workspace policies restrict Cloud Scheduler or custom containers (for example, regional `us-east4` environments).
+* **Operational boundaries to keep in mind**: `recipes/` is intentionally decoupled from `src/mdk/` and `infra/terraform-lite/`. Datasets created by `bqml_recipe.py` are not torn down by `mdk infra destroy`, and unattended BigQuery DTS scheduling requires enabling `bigquerydatatransfer.googleapis.com` and granting `roles/iam.serviceAccountTokenCreator` to the BigQuery DTS service agent.
+
 ---
 
-## Architecture Overview
+## Architecture Overview (MDK Track)
 
 ```mermaid
 flowchart TB
@@ -69,10 +91,13 @@ fedex-mlops/
 │   ├── README_KNN_FEATURE_STORE_DEMO.md   # KNN + Vertex AI Feature Store walkthrough
 │   ├── README_BATCH_JOB_DEMO.md           # Client demo walkthrough for managed BatchPredictionJob
 │   ├── README_BATCH_JOB.md                # Deep-dive batch architecture, 1M-row sizing & cadence guide
-│   └── README_SPARK_PIPELINE_DEMO.md      # Dataproc Serverless Stage 1 curation, online deploy & Stage 3 Pandas KPI demo
+│   ├── README_SPARK_PIPELINE_DEMO.md      # Dataproc Serverless Stage 1 curation, online deploy & Stage 3 Pandas KPI demo
+│   └── README_BQML_MLOPS_LEVEL2_DEMO.md   # Standalone BigQuery-native MLOps Level 2 walkthrough (no containers)
 ├── infra/terraform-lite/                  # Single-project MDK Lite + Continuous Training IaC
 ├── services/ct_submission_service/        # Hardened Cloud Run Pub/Sub -> PipelineJob webhook
 ├── src/mdk/                               # Agnostic MDK-Lightweight SDK & CLI (init/list/rm/validate/infra/run)
+├── recipes/                               # Standalone SQL-first companions decoupled from `src/mdk/`
+│   └── bqml_mlops_level2/                 # Zero-container BigQuery ML + Stored Procs + BQ DTS MLOps Level 2 recipe
 ├── scripts/                               # Interactive Client Demo Utilities
 │   ├── shipment_generator.py              # Baseline & winter-storm synthetic shipment generator
 │   ├── seed_data.py                       # Seeds baseline BigQuery training & feature tables
@@ -191,6 +216,7 @@ uv run mdk rm customs_clearance_eta        # asks for confirmation (pass --yes i
 > - **Observability, Governance & Native Vertex AI Feature Store**: See [`docs/demo/README_FEATURE_STORE_GOVERNANCE_DEMO.md`](./docs/demo/README_FEATURE_STORE_GOVERNANCE_DEMO.md) for an end-to-end walkthrough of BigQuery-to-Endpoint ML Metadata lineage, BigQuery-backed Vertex AI Feature Groups with Point-in-Time `AS OF` joins, Model Registry `Evaluations` tab metrics, and automated GCS `model_card.json` provenance.
 > - **KNN + Vertex AI Feature Store**: See [`docs/demo/README_KNN_FEATURE_STORE_DEMO.md`](./docs/demo/README_KNN_FEATURE_STORE_DEMO.md) for onboarding a distance-based `KNeighborsClassifier` backed by Point-in-Time `AS OF` Feature Store joins.
 > - **Managed Vertex AI Batch Inference (`BatchPredictionJob`)**: See [`docs/demo/README_BATCH_JOB_DEMO.md`](./docs/demo/README_BATCH_JOB_DEMO.md) for the live client demo walkthrough (CLI + 5 GCP Console checkpoints) and [`docs/demo/README_BATCH_JOB.md`](./docs/demo/README_BATCH_JOB.md) for the full architecture, 1M-row scaling (`starting_replica_count`, `batch_size`, partitioned `batch_window_id` BigQuery consolidation), and inline windowed drift auto-retraining guide.
+> - **BigQuery-Native MLOps Level 2 (Standalone Recipe)**: See [`docs/demo/README_BQML_MLOPS_LEVEL2_DEMO.md`](./docs/demo/README_BQML_MLOPS_LEVEL2_DEMO.md) and [`recipes/bqml_mlops_level2/README.md`](./recipes/bqml_mlops_level2/README.md) for the zero-container SQL-first alternative using BigQuery ML, Stored Procedures, BigQuery Data Transfer Service schedules, and Vertex AI Model Registry sync.
 
 ---
 
