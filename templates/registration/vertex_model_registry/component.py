@@ -7,6 +7,7 @@ from kfp import dsl
 from kfp.dsl import Artifact, Input, Metrics, Model, Output
 
 import mdk.model.registry
+import mdk.util.central_metrics
 import mdk.util.framework
 from mdk.model.registry.models import RegistryAppConfig
 
@@ -106,14 +107,13 @@ def register(
             "Best-effort ModelEvaluation import skipped: %s", eval_err, exc_info=True
         )
 
+    aliases = list(reg_cfg.metadata.vertex_mr.model_version_aliases or ["champion"])
     try:
         card_uri = mdk.model.registry.upload_model_card(
             artifact_folder_uri=trained_model.uri,
             model_name=reg_cfg.metadata.vertex_mr.model_name,
             model_resource_name=model_resource_name,
-            aliases=list(
-                reg_cfg.metadata.vertex_mr.model_version_aliases or ["champion"]
-            ),
+            aliases=aliases,
             metrics=numeric_metrics,
             feature_lineage=feature_lineage,
             pipeline_job_id=pipeline_job_name,
@@ -125,6 +125,23 @@ def register(
         logger.warning(
             "Best-effort Model Card upload skipped: %s", card_err, exc_info=True
         )
+
+    model_version_id = (
+        model_resource_name.rsplit("@", maxsplit=1)[-1]
+        if "@" in model_resource_name
+        else ""
+    )
+    mdk.util.central_metrics.emit_central_metric(
+        project_id=reg_cfg.gcp.project_id,
+        environment=reg_cfg.gcp.deployment_environment,
+        model_name=reg_cfg.metadata.vertex_mr.model_name,
+        event="model_registration",
+        model_resource_name=model_resource_name,
+        model_version_id=model_version_id,
+        aliases=",".join(aliases) if aliases else None,
+        serving_mode="batch",
+        is_blessed=True,
+    )
 
     logger.info(
         "Registered new Champion (%s) in Vertex AI Model Registry without online Endpoint.",
